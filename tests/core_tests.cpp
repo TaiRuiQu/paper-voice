@@ -1,0 +1,100 @@
+#include "core.h"
+#include "shortcut.h"
+#include <winrt/base.h>
+#include <fstream>
+#include <iostream>
+
+using namespace pv;
+static void expect(bool value, const char* name) {
+    if (!value) throw std::runtime_error(name);
+}
+static void coreTests() {
+    RightChord chord;
+    auto key = [&](USHORT code, bool right, bool up) {
+        return chord.input(code, code == VK_SHIFT && right ? 0x36 : 0,
+            (code == VK_CONTROL && right ? RI_KEY_E0 : 0) | (up ? RI_KEY_BREAK : 0));
+    };
+    for (USHORT first : {static_cast<USHORT>(VK_SHIFT), static_cast<USHORT>(VK_CONTROL)}) {
+        USHORT second = first == VK_SHIFT ? VK_CONTROL : VK_SHIFT;
+        expect(!key(first,true,false) && !key(second,true,false) && !key(second,true,false), "modifiers held");
+        expect(!key(first,true,true) && key(second,true,true) && !key(second,true,true), "one toggle on release, either order");
+    }
+    key(VK_CONTROL,true,false); key(VK_SHIFT,true,false); key('A',false,false); key('A',false,true);
+    expect(!key(VK_SHIFT,true,true) && !key(VK_CONTROL,true,true), "Ctrl+Shift+A is independent");
+    key(VK_CONTROL,false,false); key(VK_SHIFT,true,false);
+    expect(!key(VK_CONTROL,false,true) && !key(VK_SHIFT,true,true), "left control ignored");
+    const auto wavData = wav({0, 1000, -1000});
+    expect(wavData.size() == 50 && wavData.starts_with("RIFF") && wavData.substr(8, 4) == "WAVE" &&
+        wavData.substr(36,4) == "data" && wavData[40] == 6, "PCM header");
+    expect(normalizeLines(L"a\r\nb\rc") == L"a\nb\nc", "multiline normalization");
+    auto words = splitWords(L"  OpenRouter\r\nopenrouter\n微软\n\n");
+    expect(words.size() == 2 && words[0] == L"OpenRouter", "dictionary deduplication");
+    auto inserted = insertedSpan(L"开头旧文字结尾", L"开头换到库伯结尾", L"换到库伯");
+    expect(inserted && correctedSpan(*inserted, L"开头换到 Kuber 结尾") == L"换到 Kuber ", "selected text and correction");
+    expect(!correctedSpan(*inserted, L"开头换到库伯继续结尾"), "ignore new content after insertion");
+    expect(!correctedSpan(*inserted, L"改掉开头换到 Kuber 结尾"), "ignore other field edits");
+    expect(!insertedSpan(L"xx", L"xxx", L"x"), "ambiguous inserted range");
+    expect(plausibleTerm(L"OpenRouter", L"欧朋", L"我用 OpenRouter。"), "grounded term");
+    expect(!plausibleTerm(L"OpenAI", L"欧朋", L"我用 OpenRouter。"), "reject hallucinated term");
+    Context c;
+    c.window = reinterpret_cast<HWND>(1); c.focus = reinterpret_cast<HWND>(2); c.hasElement = true;
+    c.pid = 3; c.runtimeId = {1, 2, 3}; c.field = L"foo"; c.readable = true; c.caret = 2;
+    expect(sameTarget(c,c), "same context for dictionary learning"); auto other = c;
+    other.runtimeId[2] = 4; expect(!sameTarget(c,other), "different control within same window");
+    other = c; other.sensitive = true; expect(!sameTarget(c,other), "password field");
+    Settings s; s.words = words; s.speech.key = L"local-fixture-only"; s.delay = 3; s.context = false;
+    expect(s.writer().key == s.speech.key, "same endpoint reuses credential");
+    s.writing.base = L"https://example.com/v1";
+    expect(s.writer().key.empty(), "different endpoint never inherits the ASR key");
+    s.writing.key = L"writer-fixture-only";
+    s.effort = L"low";
+    s.live = true; s.streaming = {L"http://localhost:1234/mai/v1", L"live-fixture-only"};
+    s.elevenLabs.key = L"eleven-fixture-only";
+    s.liveProvider = LiveProvider::elevenLabs;
+    auto path = std::filesystem::temp_directory_path() / (L"pv-test-" + std::to_wstring(GetCurrentProcessId())) / L"settings.json";
+    save(s,path); auto restored = load(path);
+    expect(restored.speech.key == s.speech.key && restored.writing.key == s.writing.key && restored.writing.base == s.writing.base &&
+        restored.words == words && !restored.context && restored.delay == 3 && restored.effort == L"low" &&
+        restored.live && restored.streaming.base == s.streaming.base && restored.streaming.key == s.streaming.key, "settings roundtrip");
+    std::ifstream source(path); std::string raw{std::istreambuf_iterator<char>(source), {}};
+    expect(restored.liveProvider == LiveProvider::elevenLabs && restored.liveModel() == L"scribe_v3_live" &&
+        restored.liveEndpoint().base == L"https://api.elevenlabs.io/v1" && restored.liveEndpoint().key == s.elevenLabs.key,
+        "independent Scribe settings");
+    source.close();
+    expect(raw.find("fixture-only") == std::string::npos, "credentials encrypted");
+    std::ofstream(path) << R"({"base":"https://example.com/legacy","hotkey":0})";
+    auto legacy = load(path);
+    expect(!legacy.live && legacy.effort.empty() && legacy.liveProvider == LiveProvider::microsoft, "existing profile defaults");
+    expect(legacy.speech.base == L"https://example.com/legacy" && legacy.speech.base == legacy.writing.base && legacy.hotkey == 0, "migration");
+    std::filesystem::remove(path); std::filesystem::remove(path.parent_path());
+    s.speech.base = L"http://example.com/v1";
+    try { validate(s); } catch (const Error&) { return; }
+    throw std::runtime_error("unsafe remote URL accepted");
+}
+static void apiTests(const Text& asr, const Text& llm) {
+    Settings s; s.speech = {asr,L"asr-test-token"}; s.writing = {llm,L"llm-test-token"}; s.words = {L"OpenRouter"};
+    std::vector<short> samples(3200, 1638);
+    Text raw = transcribe(s, samples);
+    expect(raw == L"周三，不对，周四开会。", "transcript");
+    auto c = Context{}; c.app = L"editor.exe"; c.title = L"编辑器"; c.field = L"周报"; c.readable = true; c.windows = {L"日历"};
+    expect(rewrite(s,raw,c) == L"周四开会。", "apply explicit spoken correction");
+    auto words = learn(s, L"欧朋路由", L"OpenRouter");
+    expect(words.size() == 1 && words[0] == L"OpenRouter", "learning response filter");
+    s.windows = s.context = false; s.effort = L"low";
+    expect(rewrite(s,raw,c) == L"周四开会。", "apply explicit correction without context");
+    expect(rewrite(s,L"呃，嗯",c).empty(), "filler-only dictation rewrites to nothing");
+    s.bias = 1; transcribe(s, samples);
+    s.bias = 2; transcribe(s, samples);
+    s.asr = L"fail";
+    try { transcribe(s, samples); } catch (const Error& e) {
+        expect(std::string(e.what()).find("401") != std::string::npos, "HTTP error reported"); return;
+    }
+    throw std::runtime_error("401 accepted");
+}
+int wmain(int argc, wchar_t** argv) {
+    try {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        if (argc == 3) apiTests(argv[1], argv[2]); else coreTests();
+        std::cout << "OK\n"; return 0;
+    } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
+}

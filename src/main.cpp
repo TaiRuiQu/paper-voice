@@ -1,0 +1,407 @@
+#include "audio.h"
+#include "live.h"
+#include "ui.h"
+#include "resource.h"
+#include "shortcut.h"
+#include <commctrl.h>
+#include <shellapi.h>
+#include <winrt/base.h>
+#include <chrono>
+#include <functional>
+#include <future>
+#include <memory>
+#include <thread>
+
+using namespace std::chrono_literals;
+namespace pv {
+enum : UINT { TrayEvent = WM_APP + 1, Dispatch, OpenSettings };
+enum : UINT_PTR { WaveTimer = 1, HideTimer, ClipboardTimer, MaxDuration };
+enum Menu { SettingsItem = 10, DictionaryItem, LatestItem, CancelItem, QuitItem };
+enum class Phase { idle, recording, transcribing, rewriting, inserting };
+struct WorkerApartment {
+    WorkerApartment() { winrt::init_apartment(winrt::apartment_type::multi_threaded); }
+    ~WorkerApartment() { winrt::uninit_apartment(); }
+};
+
+using Action = std::function<void()>;
+#ifdef PV_DESKTOP_FIXTURE
+constexpr const wchar_t* trayClass = L"PaperVoice.Fixture.Tray";
+constexpr const wchar_t* mutexName = L"Local\\PaperVoice.Fixture.SingleInstance";
+#else
+constexpr const wchar_t* trayClass = L"PaperVoice.Tray";
+constexpr const wchar_t* mutexName = L"Local\\PaperVoice.Dictation.SingleInstance";
+#endif
+static void post(HWND hwnd, Action action) {
+    auto call = std::make_unique<Action>(std::move(action));
+    if (PostMessageW(hwnd, Dispatch, 0, reinterpret_cast<LPARAM>(call.get()))) call.release();
+}
+// No result means the control needs the application's regular paste command.
+static std::optional<bool> replaceNative(HWND focus, const Text& value) {
+    wchar_t type[64]{};
+    if (!focus || !GetClassNameW(focus, type, 64) || _wcsicmp(type, L"Edit") != 0) return {};
+    const auto style = GetWindowLongPtrW(focus, GWL_STYLE);
+    if (style & (ES_READONLY | ES_PASSWORD)) return false;
+    Text text;
+    for (auto ch : normalizeLines(value)) {
+        if (ch == L'\n') { if (!(style & ES_MULTILINE)) { text += L' '; continue; } text += L'\r'; }
+        text += ch;
+    }
+    DWORD_PTR result{};
+    DWORD start{}, end{};
+    constexpr auto flags = SMTO_ABORTIFHUNG | SMTO_BLOCK;
+    bool selectionKnown = SendMessageTimeoutW(focus, EM_GETSEL, (WPARAM)&start, (LPARAM)&end, flags, 450, &result) != 0;
+    if (!SendMessageTimeoutW(focus, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(text.c_str()), flags, 450, &result))
+        return GetLastError() == ERROR_ACCESS_DENIED ? std::optional<bool>{} : false;
+    DWORD caret{}, anchor{};
+    if (selectionKnown && SendMessageTimeoutW(focus, EM_GETSEL, (WPARAM)&anchor, (LPARAM)&caret, flags, 450, &result)) {
+        if (anchor == start && caret == end) return {};  // A subclass may only handle Ctrl+V.
+        return anchor == caret && caret == start + text.size();
+    }
+    return true;
+}
+class App {
+public:
+    HWND hwnd{};
+    Overlay hud;
+    Settings settings;
+    std::filesystem::path path;
+    Phase phase = Phase::idle;
+    bool dialog = false, hotkeyActive = false;
+    std::atomic<unsigned> generation{0};
+    Text latest, latestNote = L"还没有听写结果。";
+    NOTIFYICONDATAW icon{sizeof(icon)};
+    Recorder recorder;
+    RightChord chord;
+    ClipboardBackup clipboard;
+    std::shared_future<Context> origin;
+    std::shared_ptr<LiveTranscription> live;
+    UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+
+    void tray() {
+        icon.hWnd = hwnd; icon.uID = 1; icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        icon.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_PAPER));
+        icon.uCallbackMessage = TrayEvent;
+        auto tip = Text(L"Paper Voice · ") + hotkeyNames[settings.hotkey];
+        wcscpy_s(icon.szTip, tip.c_str()); Shell_NotifyIconW(NIM_ADD, &icon);
+    }
+    void notice(const Text& title, const Text& body, int ms = 3000, HudMode mode = HudMode::status) {
+        KillTimer(hwnd, HideTimer); hud.show(title, mode);
+        auto tip = title + L" · " + body;
+        wcsncpy_s(icon.szTip, tip.c_str(), _TRUNCATE); Shell_NotifyIconW(NIM_MODIFY, &icon);
+        if (ms) SetTimer(hwnd, HideTimer, ms, nullptr);
+    }
+    void idle() {
+        if (live) { live->cancel(); live.reset(); }
+        if (phase == Phase::recording) { try { recorder.stop(); } catch (...) {} }
+        origin = {};
+        phase = Phase::idle;
+        KillTimer(hwnd, WaveTimer); KillTimer(hwnd, MaxDuration);
+    }
+    void cancel() {
+        ++generation;
+        idle(); notice(L"已取消", L"可以再次按快捷键开始");
+    }
+    void edit(int kind) {
+        if (dialog) return;
+        if (phase != Phase::idle) { notice(L"正在听写", L"请先结束录音或从托盘取消本次听写"); return; }
+        ++generation; dialog = true; hud.hide();
+        SetForegroundWindow(hwnd);
+        if (kind == SettingsItem) {
+            if (settingsDialog(hwnd, settings, path, hotkeyActive)) {
+                chord = {};
+                hotkeyActive = true;
+                auto tip = Text(L"Paper Voice · ") + hotkeyNames[settings.hotkey];
+                wcscpy_s(icon.szTip, tip.c_str()); Shell_NotifyIconW(NIM_MODIFY, &icon);
+                notice(L"可以听写", Text(L"在输入框按 ") + hotkeyNames[settings.hotkey]);
+            }
+        } else if (kind == DictionaryItem) wordsDialog(hwnd, settings, path);
+        else resultDialog(hwnd, latestNote, latest);
+        dialog = false;
+    }
+    void menu() {
+        if (dialog) { auto popup = GetLastActivePopup(hwnd); SetForegroundWindow(popup); return; }
+        HMENU m = CreatePopupMenu(); const auto flags = phase == Phase::idle ? MF_STRING : MF_STRING | MF_GRAYED;
+        AppendMenuW(m, flags, SettingsItem, L"听写设置…");
+        AppendMenuW(m, flags, DictionaryItem, L"个人词典…");
+        AppendMenuW(m, flags, LatestItem, L"最近一次听写…");
+        if (phase != Phase::idle) AppendMenuW(m, MF_STRING, CancelItem, L"取消本次听写");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr); AppendMenuW(m, MF_STRING, QuitItem, L"退出 Paper Voice");
+        POINT p{}; GetCursorPos(&p); SetForegroundWindow(hwnd);
+        int id = TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, hwnd, nullptr);
+        DestroyMenu(m); PostMessageW(hwnd, WM_NULL, 0, 0);
+        if (id) PostMessageW(hwnd, WM_COMMAND, id, 0);
+    }
+    void start() {
+        if (!std::filesystem::exists(path)) { edit(SettingsItem); return; }
+        HWND target = GetForegroundWindow();
+        DWORD pid{}; GetWindowThreadProcessId(target, &pid);
+        if (!target || pid == GetCurrentProcessId()) { notice(L"选择位置", L"点击目标输入框，再按录音快捷键"); return; }
+        ++generation;
+        if (settings.live) live = std::make_shared<LiveTranscription>(settings.liveProvider);
+        Recorder::Samples onSamples;
+        if (live) onSamples = [stream = live](auto samples) { stream->append(samples); };
+        recorder.start(std::move(onSamples));
+        phase = Phase::recording;
+        std::promise<Context> identity;
+        origin = identity.get_future().share();
+        std::thread([target, identity = std::move(identity), stream = live, endpoint = settings.liveEndpoint(), model = settings.liveModel()]() mutable {
+            try {
+                WorkerApartment apartment;
+                // Only identify the control and its password flag. Text and titles are read on stop.
+                auto field = capture(target, false, false);
+                identity.set_value(field);
+                if (stream) {
+                    if (field.hasElement && !field.sensitive && !field.readOnly) stream->run(endpoint, model);
+                    else stream->cancel();
+                }
+            } catch (...) { if (stream) stream->cancel(); }
+        }).detach();
+        KillTimer(hwnd, HideTimer);
+        hud.show(L"录音中", HudMode::recording);
+        SetTimer(hwnd, WaveTimer, 50, nullptr); SetTimer(hwnd, MaxDuration, 300000, nullptr);
+    }
+    void finish() {
+        HWND dest = GetForegroundWindow();
+        KillTimer(hwnd, WaveTimer); KillTimer(hwnd, MaxDuration);
+        auto samples = recorder.stop();
+        phase = Phase::transcribing;
+        notice(L"转录中", live ? settings.liveModel() : settings.asr, 0, HudMode::busy);
+        auto id = generation.load();
+        std::thread([this, window = hwnd, dest, id, config = settings, identity = origin, stream = live, pcm = std::move(samples)]() mutable {
+            Text draft;
+            Text source;
+            try {
+                WorkerApartment apartment;
+                auto original = identity.get();
+                if (generation != id) return;
+                bool originalWindow = dest && dest == original.window;
+                Context first = capture(dest, originalWindow, originalWindow && config.windows);
+                if (original.sensitive || first.sensitive) throw Error(L"密码输入框已跳过，本次听写已取消。");
+                if (!sameTarget(original, first)) first = {};
+                if (generation != id) return;
+                if (pcm.size() < 1600) throw Error(L"录音太短，请再说一次。");
+                if (stream) draft = stream->finish();
+                if (stream) source = draft.empty() ? L"实时转录已回退至 " + config.asr + L"。" :
+                    L"实时转录模型为 " + config.liveModel() + L"。";
+                if (generation != id) return;
+                if (draft.empty()) draft = transcribe(config, pcm);
+                std::vector<short>().swap(pcm);
+                if (generation != id) return;
+                post(window, [this, id, model = config.llm] {
+                    if (generation == id) { phase = Phase::rewriting; notice(L"重写中", model, 0, HudMode::busy); }
+                });
+                Text final = rewrite(config, draft, first);
+                if (generation != id) return;
+                if (final.empty()) {  // the dictation was only filler, so nothing is inserted
+                    post(window, [this, id] { if (generation == id) { idle(); notice(L"无需写入", L"整段只有语气词或口误", 3000); } });
+                    return;
+                }
+                post(window, [this, id] { if (generation == id) { phase = Phase::inserting; notice(L"正在写入", L"正在写入当前输入位置", 0); } });
+                Context now = capture(GetForegroundWindow(), true, false);
+                post(window, [this, id, now = std::move(now), final = std::move(final), source = std::move(source)]() mutable {
+                    if (generation == id) insert(id, now, final, source);
+                });
+            } catch (const std::exception& e) {
+                post(window, [this, id, draft = std::move(draft), source = std::move(source), error = wide(e.what())] {
+                    if (generation != id) return;
+                    idle();
+                    if (!draft.empty()) { latest = draft; latestNote = source + L"重写未完成，以下为转录原稿。 " + error; }
+                    else { latestNote = error + (latest.empty() ? L"" : L" 下方是上一次保留的文字。"); }
+                    notice(draft.empty() ? L"听写失败" : L"已留原稿", error, 7000);
+                });
+            }
+        }).detach();
+        origin = {};
+    }
+    void keepText(const Text& source) {
+        latestNote = L"未能自动写入。可在此复制听写结果。" + source;
+        notice(L"已留文字", L"未能写入 · 托盘 → 最近一次听写", 5500);
+    }
+    void insert(unsigned id, Context& now, const Text& final, const Text& source) {
+        latest = final;
+        idle();
+        HWND window = GetForegroundWindow();
+        HWND focus = focusedControl(window);
+        if (now.window != window || now.focus != focus) now = capture(window, false, false);
+        window = GetForegroundWindow();
+        focus = focusedControl(window);
+        if (!window || (now.window == window && now.focus == focus && now.sensitive)) { keepText(source); return; }
+        auto native = replaceNative(focus, final);
+        bool done = native.value_or(false);
+        if (!native.has_value()) {
+            clipboard.restore(hwnd);
+            done = clipboard.paste(hwnd, final, now);
+            if (clipboard.sequence) SetTimer(hwnd, ClipboardTimer, 900, nullptr);
+        }
+        if (!done) { keepText(source); return; }
+        latestNote = (native.has_value() ? L"已写入当前输入框。" : L"已向当前窗口发送粘贴。") + source;
+        notice(L"已完成", latestNote, 650);
+        if (!native.has_value() && (now.readOnly || (now.readable && now.complete && now.selection != normalizeLines(final)))) {
+            // SendInput acknowledges delivery of the shortcut, not acceptance by the editor.
+            std::thread([this, id, now, source] {
+                try {
+                    WorkerApartment apartment;
+                    for (int i = 0; i < 4; ++i) {
+                        std::this_thread::sleep_for(250ms);
+                        if (generation != id) return;
+                        auto after = capture(now.window, true, false);
+                        if (!sameTarget(now, after) || now.readOnly != after.readOnly ||
+                            now.readable != after.readable || now.complete != after.complete || now.field != after.field) return;
+                    }
+                    post(hwnd, [this, id, source] { if (generation == id) keepText(source); });
+                } catch (...) { /* The target may disappear before it can be read back. */ }
+            }).detach();
+        }
+        if (settings.delay && now.complete && now.readable)
+            watchEdits(id, now, normalizeLines(final));
+    }
+    void watchEdits(unsigned id, Context before, Text inserted) {
+        auto stamp = std::chrono::steady_clock::now();
+        std::thread([this, window = hwnd, id, stamp, config = settings, before = std::move(before), inserted = std::move(inserted)] {
+            try {
+                WorkerApartment apartment;
+                std::optional<Span> span;
+                for (int i = 0; i < 4 && !span; ++i) {
+                    std::this_thread::sleep_for(100ms);
+                    if (generation != id) return;
+                    auto baseline = capture(before.window, true, false);
+                    if (!sameTarget(before, baseline) || !baseline.complete) return;
+                    span = insertedSpan(before.field, baseline.field, inserted);
+                }
+                if (!span) return;
+                std::this_thread::sleep_until(stamp + std::chrono::seconds(config.delay));
+                if (generation != id) return;
+                auto after = capture(before.window, true, false);
+                if (!sameTarget(before, after) || !after.complete) return;
+                auto corrected = correctedSpan(*span, after.field);
+                if (!corrected || generation != id) return;
+                auto words = learn(config, span->inserted, *corrected);
+                if (words.empty()) return;
+                post(window, [this, id, words = std::move(words)] {
+                    if (id != generation || dialog) return;
+                    auto updated = settings;
+                    Words added;
+                    for (const auto& word : words) if (addWord(updated.words, word)) added.push_back(word);
+                    if (added.empty()) return;
+                    save(updated, path); settings = std::move(updated);
+                    notice(L"已存词条", join(added, L"、"), 2500);
+                });
+            } catch (const std::exception& e) {
+                post(window, [this, id, error = wide(e.what())] {
+                    if (generation == id) { latestNote += L" 词典学习失败：" + error; }
+                });
+            }
+        }).detach();
+    }
+    LRESULT handle(UINT msg, WPARAM w, LPARAM l) {
+        if (msg == taskbarCreated) { tray(); return 0; }
+        switch (msg) {
+        case HudAction:
+            if (phase == Phase::recording) {
+                if (w == static_cast<WPARAM>(HudButton::cancel)) cancel();
+                if (w == static_cast<WPARAM>(HudButton::confirm)) finish();
+            }
+            return 0;
+        case WM_INPUT: {
+            RAWINPUT input{};
+            UINT length = sizeof(input);
+            if (settings.hotkey == 0 && GetRawInputData((HRAWINPUT)l, RID_INPUT, &input, &length, sizeof(RAWINPUTHEADER)) != UINT(-1)
+                && input.header.dwType == RIM_TYPEKEYBOARD) {
+                auto& k = input.data.keyboard;
+                bool extra = false;
+                if (k.VKey == VK_CONTROL || k.VKey == VK_SHIFT || k.VKey == VK_RCONTROL || k.VKey == VK_RSHIFT)
+                    extra = ((GetAsyncKeyState(VK_LCONTROL) | GetAsyncKeyState(VK_LSHIFT) | GetAsyncKeyState(VK_MENU) |
+                        GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0;
+                if (chord.input(k.VKey, k.MakeCode, k.Flags, extra) && !dialog) PostMessageW(hwnd, WM_HOTKEY, 1, 0);
+            }
+            return DefWindowProcW(hwnd, msg, w, l);
+        }
+        case WM_COMMAND:
+            switch (LOWORD(w)) {
+            case QuitItem: DestroyWindow(hwnd); break;
+            case CancelItem: if (phase != Phase::idle) cancel(); break;
+            case SettingsItem: case DictionaryItem: case LatestItem: edit(LOWORD(w)); break;
+            }
+            return 0;
+        case WM_HOTKEY:
+            if (dialog) return 0;
+            if (phase == Phase::recording) finish();
+            else if (phase == Phase::idle) start();
+            return 0;
+        case WM_TIMER:
+            if (w == WaveTimer && phase == Phase::recording) {
+                hud.tick(recorder.level.load());
+                if (live) hud.preview(live->preview());
+            }
+            if (w == HideTimer) { KillTimer(hwnd, HideTimer); hud.hide(); }
+            if (w == MaxDuration && phase == Phase::recording) finish();
+            if (w == ClipboardTimer) { clipboard.restore(hwnd); if (!clipboard.sequence) KillTimer(hwnd, ClipboardTimer); }
+            return 0;
+        case OpenSettings: edit(SettingsItem); return 0;
+        case Dispatch: {
+            std::unique_ptr<Action> call(reinterpret_cast<Action*>(l)); (*call)(); return 0;
+        }
+        case TrayEvent:
+            if (l == WM_RBUTTONUP || l == WM_CONTEXTMENU) menu();
+            else if (l == WM_LBUTTONDBLCLK) edit(SettingsItem);
+            return 0;
+        case WM_ENDSESSION:
+            if (w) { ++generation; idle(); clipboard.restore(hwnd); }
+            return 0;
+        case WM_DESTROY:
+            ++generation; idle(); clipboard.restore(hwnd); unregisterShortcut(hwnd, settings.hotkey);
+            Shell_NotifyIconW(NIM_DELETE, &icon); PostQuitMessage(0); return 0;
+        }
+        return DefWindowProcW(hwnd, msg, w, l);
+    }
+    static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+        if (msg == WM_NCCREATE) {
+            auto app = reinterpret_cast<App*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);
+            app->hwnd = hwnd; SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)app);
+        }
+        auto app = reinterpret_cast<App*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (!app) return DefWindowProcW(hwnd, msg, w, l);
+        try {
+            return app->handle(msg,w,l);
+        } catch (const std::exception& e) {
+            app->idle(); app->latestNote = wide(e.what());
+            app->notice(L"操作失败", app->latestNote, 6000); return 0;
+        }
+    }
+};
+}
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
+    using namespace pv;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    HANDLE lock = CreateMutexW(nullptr, FALSE, mutexName);
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (HWND existing = FindWindowW(trayClass, nullptr)) {
+            DWORD pid{}; GetWindowThreadProcessId(existing, &pid); AllowSetForegroundWindow(pid);
+            PostMessageW(existing, OpenSettings, 0, 0);
+        }
+        CloseHandle(lock); return 0;
+    }
+    if (FAILED(OleInitialize(nullptr))) return 1;
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES}; InitCommonControlsEx(&controls);
+    // App lives until process exit; asynchronous network calls only post results to its window.
+    auto app = new App;
+    try {
+        app->path = configPath(); app->settings = load(app->path);
+        WNDCLASSW wc{}; wc.hInstance = instance; wc.lpfnWndProc = App::proc; wc.lpszClassName = trayClass;
+        RegisterClassW(&wc); CreateWindowW(wc.lpszClassName, L"Paper Voice", WS_POPUP, 0,0,0,0,nullptr,nullptr,instance,app);
+        if (!app->hwnd) throw Error(L"无法创建托盘窗口。");
+        app->hud.init(instance, app->hwnd); app->tray();
+        app->hotkeyActive = registerShortcut(app->hwnd, app->settings.hotkey);
+        if (!app->hotkeyActive)
+            MessageBoxW(nullptr,L"录音快捷键已被其他程序占用。请在设置中更换。",L"Paper Voice",MB_ICONWARNING);
+        if (!app->hotkeyActive || (!std::filesystem::exists(app->path) && Text(args) != L"--tray") || Text(args) == L"--settings")
+            PostMessageW(app->hwnd, OpenSettings, 0, 0);
+        MSG msg{};
+        while (GetMessageW(&msg,nullptr,0,0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    } catch (const std::exception& e) {
+        MessageBoxW(nullptr,wide(e.what()).c_str(),L"Paper Voice · 启动失败",MB_ICONERROR);
+        CloseHandle(lock); return 1;
+    }
+    CloseHandle(lock); OleUninitialize();
+    return 0;
+}
