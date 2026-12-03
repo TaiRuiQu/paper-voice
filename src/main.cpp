@@ -3,7 +3,10 @@
 #include "ui.h"
 #include "resource.h"
 #include "shortcut.h"
+#include "history.h"
+#include <commdlg.h>
 #include <commctrl.h>
+#include <fstream>
 #include <shellapi.h>
 #include <winrt/base.h>
 #include <chrono>
@@ -16,7 +19,7 @@ using namespace std::chrono_literals;
 namespace pv {
 enum : UINT { TrayEvent = WM_APP + 1, Dispatch, OpenSettings };
 enum : UINT_PTR { WaveTimer = 1, HideTimer, ClipboardTimer, MaxDuration };
-enum Menu { SettingsItem = 10, DictionaryItem, LatestItem, CancelItem, QuitItem };
+enum Menu { SettingsItem = 10, DictionaryItem, LatestItem, ExportItem, ClearItem, CancelItem, QuitItem };
 enum class Phase { idle, recording, transcribing, rewriting, inserting };
 struct WorkerApartment {
     WorkerApartment() { winrt::init_apartment(winrt::apartment_type::multi_threaded); }
@@ -59,6 +62,30 @@ static std::optional<bool> replaceNative(HWND focus, const Text& value) {
     }
     return true;
 }
+static Text timestamp() {
+    SYSTEMTIME st{}; GetLocalTime(&st);
+    auto two = [](int n) { return (n < 10 ? L"0" : L"") + std::to_wstring(n); };
+    return std::to_wstring(st.wYear) + L"-" + two(st.wMonth) + L"-" + two(st.wDay) + L" " +
+        two(st.wHour) + L":" + two(st.wMinute) + L":" + two(st.wSecond);
+}
+static Text fileStamp() {
+    Text s = timestamp();
+    for (auto& c : s) if (c == L' ' || c == L':') c = L'-';
+    return s;
+}
+static void logEvent(const Settings& config, const std::filesystem::path& file, const HistoryEvent& event) {
+    if (!config.history) return;
+    try { appendRecord(file, event); } catch (...) { /* 记录失败不影响听写 */ }
+}
+static Text recordsJson(const std::vector<Text>& records) {
+    Text json = L"[\n";
+    for (size_t i = 0; i < records.size(); ++i) {
+        json += L"  " + records[i];
+        if (i + 1 < records.size()) json += L",";
+        json += L"\n";
+    }
+    return json + L"]\n";
+}
 class App {
 public:
     HWND hwnd{};
@@ -66,7 +93,7 @@ public:
     Settings settings;
     std::filesystem::path path;
     Phase phase = Phase::idle;
-    bool dialog = false, hotkeyActive = false;
+    bool dialog = false, hotkeyActive = false, menuOpen = false;
     std::atomic<unsigned> generation{0};
     Text latest, latestNote = L"还没有听写结果。";
     NOTIFYICONDATAW icon{sizeof(icon)};
@@ -115,6 +142,8 @@ public:
                 notice(L"可以听写", Text(L"在输入框按 ") + hotkeyNames[settings.hotkey]);
             }
         } else if (kind == DictionaryItem) wordsDialog(hwnd, settings, path);
+        else if (kind == ExportItem) exportHistory();
+        else if (kind == ClearItem) clearHistory();
         else resultDialog(hwnd, latestNote, latest);
         dialog = false;
     }
@@ -124,10 +153,15 @@ public:
         AppendMenuW(m, flags, SettingsItem, L"听写设置…");
         AppendMenuW(m, flags, DictionaryItem, L"个人词典…");
         AppendMenuW(m, flags, LatestItem, L"最近一次听写…");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, flags, ExportItem, L"导出听写记录…");
+        AppendMenuW(m, flags, ClearItem, L"清空听写记录…");
         if (phase != Phase::idle) AppendMenuW(m, MF_STRING, CancelItem, L"取消本次听写");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr); AppendMenuW(m, MF_STRING, QuitItem, L"退出 Paper Voice");
         POINT p{}; GetCursorPos(&p); SetForegroundWindow(hwnd);
+        menuOpen = true;
         int id = TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, hwnd, nullptr);
+        menuOpen = false;
         DestroyMenu(m); PostMessageW(hwnd, WM_NULL, 0, 0);
         if (id) PostMessageW(hwnd, WM_COMMAND, id, 0);
     }
@@ -170,16 +204,19 @@ public:
         std::thread([this, window = hwnd, dest, id, config = settings, identity = origin, stream = live, pcm = std::move(samples)]() mutable {
             Text draft;
             Text source;
+            Text recordId;
+            Context first;
             try {
                 WorkerApartment apartment;
                 auto original = identity.get();
                 if (generation != id) return;
                 bool originalWindow = dest && dest == original.window;
-                Context first = capture(dest, originalWindow, originalWindow && config.windows);
+                first = capture(dest, originalWindow, originalWindow && config.windows);
                 if (original.sensitive || first.sensitive) throw Error(L"密码输入框已跳过，本次听写已取消。");
                 if (!sameTarget(original, first)) first = {};
                 if (generation != id) return;
                 if (pcm.size() < 1600) throw Error(L"录音太短，请再说一次。");
+                recordId = timestamp() + L"-" + std::to_wstring(id);
                 if (stream) draft = stream->finish();
                 if (stream) source = draft.empty() ? L"实时转录已回退至 " + config.asr + L"。" :
                     L"实时转录模型为 " + config.liveModel() + L"。";
@@ -192,17 +229,37 @@ public:
                 });
                 Text final = rewrite(config, draft, first);
                 if (generation != id) return;
+                HistoryEvent event;
+                event.id = recordId; event.type = L"dictation"; event.at = timestamp();
+                event.status = final.empty() ? L"empty" : L"ok";
+                event.asr = config.asr; event.llm = config.llm; event.effort = config.effort;
+                event.live = config.live; event.liveModel = config.liveModel();
+                event.source = source; event.draft = draft; event.written = final;
+                event.dictionary = config.words;
+                if (!first.sensitive && config.context) { event.app = first.app; event.windowTitle = first.title; }
+                if (!first.sensitive && config.windows) event.visibleWindows = first.windows;
+                logEvent(config, historyPath(path), event);
                 if (final.empty()) {  // the dictation was only filler, so nothing is inserted
                     post(window, [this, id] { if (generation == id) { idle(); notice(L"无需写入", L"整段只有语气词或口误", 3000); } });
                     return;
                 }
                 post(window, [this, id] { if (generation == id) { phase = Phase::inserting; notice(L"正在写入", L"正在写入当前输入位置", 0); } });
                 Context now = capture(GetForegroundWindow(), true, false);
-                post(window, [this, id, now = std::move(now), final = std::move(final), source = std::move(source)]() mutable {
-                    if (generation == id) insert(id, now, final, source);
+                post(window, [this, id, now = std::move(now), final = std::move(final), source = std::move(source), recordId]() mutable {
+                    if (generation == id) insert(id, now, final, source, recordId);
                 });
             } catch (const std::exception& e) {
-                post(window, [this, id, draft = std::move(draft), source = std::move(source), error = wide(e.what())] {
+                auto error = wide(e.what());
+                if (config.history && !draft.empty()) {
+                    HistoryEvent event;
+                    event.id = recordId.empty() ? timestamp() + L"-" + std::to_wstring(id) : recordId;
+                    event.type = L"dictation"; event.at = timestamp(); event.status = L"rewrite_failed";
+                    event.asr = config.asr; event.llm = config.llm; event.effort = config.effort;
+                    event.live = config.live; event.liveModel = config.liveModel();
+                    event.source = source; event.draft = draft; event.error = error;
+                    logEvent(config, historyPath(path), event);
+                }
+                post(window, [this, id, draft = std::move(draft), source = std::move(source), error] {
                     if (generation != id) return;
                     idle();
                     if (!draft.empty()) { latest = draft; latestNote = source + L"重写未完成，以下为转录原稿。 " + error; }
@@ -217,7 +274,43 @@ public:
         latestNote = L"未能自动写入。可在此复制听写结果。" + source;
         notice(L"已留文字", L"未能写入 · 托盘 → 最近一次听写", 5500);
     }
-    void insert(unsigned id, Context& now, const Text& final, const Text& source) {
+    void exportHistory() {
+        try {
+            auto records = readRecords(historyPath(path));
+            if (records.empty()) { notice(L"已完成", L"还没有听写记录，先在「偏好」页开启记录", 4000); return; }
+            wchar_t target[MAX_PATH]{};
+            auto name = L"paper-voice-history-" + fileStamp() + L".json";
+            wcscpy_s(target, name.c_str());
+            OPENFILENAMEW ofn{sizeof(ofn)};
+            ofn.hwndOwner = hwnd;
+            ofn.lpstrFilter = L"JSON 文件\0*.json\0所有文件\0*.*\0";
+            ofn.lpstrFile = target; ofn.nMaxFile = MAX_PATH;
+            ofn.lpstrDefExt = L"json";
+            ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (!GetSaveFileNameW(&ofn)) return;
+            std::ofstream out(target, std::ios::binary | std::ios::trunc);
+            out << utf8(recordsJson(records));
+            out.close();
+            if (!out) throw Error(L"无法写入导出文件，请检查目标位置是否可写。");
+            notice(L"已完成", Text(L"已导出 ") + std::to_wstring(records.size()) + L" 条听写记录：" + target, 5000);
+        } catch (const std::exception& e) {
+            notice(L"操作失败", wide(e.what()), 5000);
+        }
+    }
+    void clearHistory() {
+        try {
+            auto file = historyPath(path);
+            auto count = readRecords(file).size();
+            if (!count) { notice(L"已完成", L"听写记录已经是空的", 3000); return; }
+            auto prompt = Text(L"确定清空全部 ") + std::to_wstring(count) + L" 条听写记录吗？此操作不可撤销。";
+            if (MessageBoxW(hwnd, prompt.c_str(), L"Paper Voice", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+            clearRecords(file);
+            notice(L"已完成", L"听写记录已清空", 3000);
+        } catch (const std::exception& e) {
+            notice(L"操作失败", wide(e.what()), 5000);
+        }
+    }
+    void insert(unsigned id, Context& now, const Text& final, const Text& source, const Text& recordId) {
         latest = final;
         idle();
         HWND window = GetForegroundWindow();
@@ -253,11 +346,11 @@ public:
             }).detach();
         }
         if (settings.delay && now.complete && now.readable)
-            watchEdits(id, now, normalizeLines(final));
+            watchEdits(id, now, normalizeLines(final), recordId);
     }
-    void watchEdits(unsigned id, Context before, Text inserted) {
+    void watchEdits(unsigned id, Context before, Text inserted, Text recordId) {
         auto stamp = std::chrono::steady_clock::now();
-        std::thread([this, window = hwnd, id, stamp, config = settings, before = std::move(before), inserted = std::move(inserted)] {
+        std::thread([this, window = hwnd, id, stamp, config = settings, before = std::move(before), inserted = std::move(inserted), recordId = std::move(recordId)] {
             try {
                 WorkerApartment apartment;
                 std::optional<Span> span;
@@ -275,6 +368,10 @@ public:
                 if (!sameTarget(before, after) || !after.complete) return;
                 auto corrected = correctedSpan(*span, after.field);
                 if (!corrected || generation != id) return;
+                HistoryEvent event;
+                event.id = recordId; event.type = L"correction"; event.at = timestamp();
+                event.written = span->inserted; event.corrected = *corrected;
+                logEvent(config, historyPath(path), event);
                 auto words = learn(config, span->inserted, *corrected);
                 if (words.empty()) return;
                 post(window, [this, id, words = std::move(words)] {
@@ -305,14 +402,20 @@ public:
         case WM_INPUT: {
             RAWINPUT input{};
             UINT length = sizeof(input);
-            if (settings.hotkey == 0 && GetRawInputData((HRAWINPUT)l, RID_INPUT, &input, &length, sizeof(RAWINPUTHEADER)) != UINT(-1)
+            if (GetRawInputData((HRAWINPUT)l, RID_INPUT, &input, &length, sizeof(RAWINPUTHEADER)) != UINT(-1)
                 && input.header.dwType == RIM_TYPEKEYBOARD) {
                 auto& k = input.data.keyboard;
-                bool extra = false;
-                if (k.VKey == VK_CONTROL || k.VKey == VK_SHIFT || k.VKey == VK_RCONTROL || k.VKey == VK_RSHIFT)
-                    extra = ((GetAsyncKeyState(VK_LCONTROL) | GetAsyncKeyState(VK_LSHIFT) | GetAsyncKeyState(VK_MENU) |
-                        GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0;
-                if (chord.input(k.VKey, k.MakeCode, k.Flags, extra) && !dialog) PostMessageW(hwnd, WM_HOTKEY, 1, 0);
+                // ESC passively cancels an active dictation. A dialog or the tray
+                // menu handles its own ESC, so leave those presses alone.
+                if (!(k.Flags & RI_KEY_BREAK) && k.VKey == VK_ESCAPE && !dialog && !menuOpen && phase != Phase::idle)
+                    cancel();
+                if (settings.hotkey == 0) {
+                    bool extra = false;
+                    if (k.VKey == VK_CONTROL || k.VKey == VK_SHIFT || k.VKey == VK_RCONTROL || k.VKey == VK_RSHIFT)
+                        extra = ((GetAsyncKeyState(VK_LCONTROL) | GetAsyncKeyState(VK_LSHIFT) | GetAsyncKeyState(VK_MENU) |
+                            GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0;
+                    if (chord.input(k.VKey, k.MakeCode, k.Flags, extra) && !dialog) PostMessageW(hwnd, WM_HOTKEY, 1, 0);
+                }
             }
             return DefWindowProcW(hwnd, msg, w, l);
         }
@@ -320,7 +423,7 @@ public:
             switch (LOWORD(w)) {
             case QuitItem: DestroyWindow(hwnd); break;
             case CancelItem: if (phase != Phase::idle) cancel(); break;
-            case SettingsItem: case DictionaryItem: case LatestItem: edit(LOWORD(w)); break;
+            case SettingsItem: case DictionaryItem: case LatestItem: case ExportItem: case ClearItem: edit(LOWORD(w)); break;
             }
             return 0;
         case WM_HOTKEY:

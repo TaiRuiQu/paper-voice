@@ -1,0 +1,75 @@
+name: Build, test and release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Every push to main must produce its own release, so queue runs instead of cancelling.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # gh release --generate-notes needs the commit history
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12' # registers the local_api CTest case
+
+      - name: Configure CMake
+        run: cmake -S . -B build -A x64
+
+      - name: Build Release
+        run: cmake --build build --config Release --parallel
+
+      # Desktop/realtime integration tests (-DPAPERVOICE_DESKTOP_TEST=ON) need
+      # an interactive desktop and steal the foreground window, so CI runs the
+      # default CTest set: core, hud_render, clipboard_restore, local_api.
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: PaperVoice-${{ github.sha }}
+          path: build/Release/PaperVoice.exe
+          if-no-files-found: error
+
+      - name: Compute release tag
+        id: meta
+        shell: pwsh
+        run: |
+          $short = $env:GITHUB_SHA.Substring(0, 7)
+          "tag=v0.0.$($env:GITHUB_RUN_NUMBER)-$short" >> $env:GITHUB_OUTPUT
+          "name=Paper Voice v0.0.$($env:GITHUB_RUN_NUMBER) ($short)" >> $env:GITHUB_OUTPUT
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $exe = "build/Release/PaperVoice.exe"
+          if (-not (Test-Path $exe)) { throw "Missing build artifact: $exe" }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $exe --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Uploading the executable to the existing release failed." }
+          } else {
+            gh release create $tag $exe `
+              --target $env:GITHUB_SHA `
+              --title "${{ steps.meta.outputs.name }}" `
+              --generate-notes
+            if ($LASTEXITCODE -ne 0) { throw "Creating the release failed." }
+          }

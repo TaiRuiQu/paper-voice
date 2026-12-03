@@ -1,6 +1,9 @@
 #include "core.h"
+#include "history.h"
 #include "shortcut.h"
 #include <winrt/base.h>
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <fstream>
 #include <iostream>
 
@@ -71,6 +74,35 @@ static void coreTests() {
     try { validate(s); } catch (const Error&) { return; }
     throw std::runtime_error("unsafe remote URL accepted");
 }
+static void historyTests() {
+    auto dir = std::filesystem::temp_directory_path() / (L"pv-history-" + std::to_wstring(GetCurrentProcessId()));
+    auto file = historyPath(dir / L"settings.json");
+    clearRecords(file);
+    HistoryEvent a;
+    a.id = L"t1"; a.type = L"dictation"; a.at = L"2026-12-03 14:00:00"; a.status = L"ok";
+    a.draft = L"周三，不对，周四开会。"; a.written = L"周四开会。"; a.asr = L"openai/gpt-4o-transcribe";
+    a.dictionary = {L"OpenRouter"};
+    appendRecord(file, a);
+    HistoryEvent b;
+    b.id = L"t1"; b.type = L"correction"; b.corrected = L"周四下午开会。";
+    appendRecord(file, b);
+    auto records = readRecords(file);
+    expect(records.size() == 2, "history roundtrip");
+    winrt::Windows::Data::Json::JsonArray parsed;
+    expect(winrt::Windows::Data::Json::JsonArray::TryParse(L"[" + records[0] + L"," + records[1] + L"]", parsed) &&
+        parsed.Size() == 2, "history exports as a JSON array");
+    expect(records[0].find(L"周三，不对") != Text::npos, "history dictation content");
+    expect(records[1].find(L"周四下午") != Text::npos, "history correction content");
+    std::string raw;
+    {
+        std::ifstream in(file, std::ios::binary);
+        raw.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    expect(raw.find("周三") == std::string::npos, "history encrypted at rest");
+    clearRecords(file);
+    expect(readRecords(file).empty(), "history cleared");
+    std::error_code ec; std::filesystem::remove_all(dir, ec);
+}
 static void apiTests(const Text& asr, const Text& llm) {
     Settings s; s.speech = {asr,L"asr-test-token"}; s.writing = {llm,L"llm-test-token"}; s.words = {L"OpenRouter"};
     std::vector<short> samples(3200, 1638);
@@ -94,7 +126,7 @@ static void apiTests(const Text& asr, const Text& llm) {
 int wmain(int argc, wchar_t** argv) {
     try {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
-        if (argc == 3) apiTests(argv[1], argv[2]); else coreTests();
+        if (argc == 3) apiTests(argv[1], argv[2]); else { coreTests(); historyTests(); }
         std::cout << "OK\n"; return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

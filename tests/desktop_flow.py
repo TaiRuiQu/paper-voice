@@ -188,6 +188,16 @@ def run(executable, server, profile, live=None):
         button(False)
         hud_rect("已取消")
         assert foreground() == host and not Service.calls
+        # ESC cancels through the passive raw-input watch just like the × button.
+        # Keep it in the non-live run: the realtime fixture only serves two sessions.
+        if not live:
+            toggle()
+            pump(.25)
+            u.keybd_event(0x1B, 0x01, 0, 0)  # ESC down
+            pump(.035)
+            u.keybd_event(0x1B, 0x01, 2, 0)  # ESC up (KEYEVENTF_KEYUP)
+            hud_rect("已取消")
+            assert not Service.calls
         toggle()
         pump(.6)
         if live:

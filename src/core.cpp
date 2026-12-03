@@ -95,6 +95,9 @@ static Text unprotect(const Text& hex) {
     SecureZeroMemory(blob.pbData, blob.cbData); LocalFree(blob.pbData);
     return key;
 }
+// The history file reuses the same DPAPI-protected encoding as the credentials.
+Text sealText(const Text& plain) { return protect(plain); }
+Text unsealText(const Text& hex) { return unprotect(hex); }
 Endpoint Settings::writer() const {
     auto endpoint = writing;
     auto normalized = [](Text url) {
@@ -151,6 +154,7 @@ Settings load(const std::filesystem::path& path) {
     s.delay = static_cast<int>(obj.GetNamedNumber(L"delay", 5));
     s.bias = static_cast<int>(obj.GetNamedNumber(L"bias", 0));
     s.context = obj.GetNamedBoolean(L"context", true); s.windows = obj.GetNamedBoolean(L"windows", true);
+    s.history = obj.GetNamedBoolean(L"history", false);
     if (obj.HasKey(L"words"))
         for (auto word : obj.GetNamedArray(L"words")) addWord(s.words, Text(word.GetString()));
     validate(s); return s;
@@ -169,6 +173,7 @@ void save(const Settings& s, const std::filesystem::path& path) {
     o.Insert(L"hotkey", JsonValue::CreateNumberValue(s.hotkey)); o.Insert(L"delay", JsonValue::CreateNumberValue(s.delay));
     o.Insert(L"bias", JsonValue::CreateNumberValue(s.bias));
     o.Insert(L"context", JsonValue::CreateBooleanValue(s.context)); o.Insert(L"windows", JsonValue::CreateBooleanValue(s.windows));
+    o.Insert(L"history", JsonValue::CreateBooleanValue(s.history));
     JsonArray words;
     for (const auto& word : s.words) words.Append(JsonValue::CreateStringValue(word));
     o.Insert(L"words", words);

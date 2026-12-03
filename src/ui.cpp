@@ -19,20 +19,21 @@ static Text crlf(const Text& s) {
     for (auto c : normalizeLines(s)) { if (c == L'\n') result += L'\r'; result += c; }
     return result;
 }
+// Raw keyboard input is watched in every mode: it drives the right-side chord
+// when that is the chosen hotkey and lets ESC cancel a dictation regardless of
+// the configured shortcut. It only observes keys; it never consumes them.
 bool registerShortcut(HWND hwnd, int choice) {
-    if (choice == 0) {
-        RAWINPUTDEVICE keyboard{1, 6, RIDEV_INPUTSINK, hwnd};
-        return RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard)) != FALSE;
-    }
+    RAWINPUTDEVICE keyboard{1, 6, RIDEV_INPUTSINK, hwnd};
+    bool watched = RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard)) != FALSE;
+    if (choice == 0) return watched;
     UINT mods = choice == 3 ? MOD_CONTROL | MOD_ALT : MOD_CONTROL | MOD_SHIFT;
     UINT key = choice == 3 ? VK_SPACE : choice == 1 ? VK_F8 : VK_F9;
     return RegisterHotKey(hwnd, 1, mods | MOD_NOREPEAT, key) != FALSE;
 }
 void unregisterShortcut(HWND hwnd, int choice) {
-    if (choice == 0) {
-        RAWINPUTDEVICE keyboard{1, 6, RIDEV_REMOVE, nullptr};
-        RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard));
-    } else UnregisterHotKey(hwnd, 1);
+    RAWINPUTDEVICE keyboard{1, 6, RIDEV_REMOVE, nullptr};
+    RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard));
+    if (choice != 0) UnregisterHotKey(hwnd, 1);
 }
 struct DialogData {
     Settings* config{};
@@ -68,7 +69,7 @@ static void showPage(HWND dlg, int selected) {
         ShowWindow(GetDlgItem(dlg, id), selected == IDC_TAB_LIVE && !eleven ? SW_SHOW : SW_HIDE);
     for (int id : {IDC_ELEVEN_BASE, IDC_ELEVEN_KEY})
         ShowWindow(GetDlgItem(dlg, id), selected == IDC_TAB_LIVE && eleven ? SW_SHOW : SW_HIDE);
-    group(IDC_TAB_OPTIONS, {IDC_P_LABEL1, IDC_HOTKEY, IDC_P_LABEL2, IDC_DELAY, IDC_P_LABEL3, IDC_BIAS, IDC_WINDOWS, IDC_CONTEXT});
+    group(IDC_TAB_OPTIONS, {IDC_P_LABEL1, IDC_HOTKEY, IDC_P_LABEL2, IDC_DELAY, IDC_P_LABEL3, IDC_BIAS, IDC_WINDOWS, IDC_CONTEXT, IDC_HISTORY});
     CheckRadioButton(dlg, IDC_TAB_SPEECH, IDC_TAB_LIVE, selected);
 }
 static void setup(HWND dlg, DialogData& d) {
@@ -101,6 +102,7 @@ static void setup(HWND dlg, DialogData& d) {
     options(dlg, IDC_BIAS, {L"提示词（GPT Transcribe / Whisper）", L"关键词列表（支持 keyterms 的服务）", L"仅在重写时使用"}, s.bias);
     CheckDlgButton(dlg, IDC_CONTEXT, s.context ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, IDC_WINDOWS, s.windows ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dlg, IDC_HISTORY, s.history ? BST_CHECKED : BST_UNCHECKED);
     showPage(dlg, IDC_TAB_SPEECH);
 }
 static void commit(HWND dlg, DialogData& data) {
@@ -134,6 +136,7 @@ static void commit(HWND dlg, DialogData& data) {
         s.hotkey = selected(IDC_HOTKEY); const int seconds[]{0, 3, 5}; s.delay = seconds[selected(IDC_DELAY)];
         s.bias = selected(IDC_BIAS); s.context = IsDlgButtonChecked(dlg, IDC_CONTEXT) == BST_CHECKED;
         s.windows = IsDlgButtonChecked(dlg, IDC_WINDOWS) == BST_CHECKED;
+        s.history = IsDlgButtonChecked(dlg, IDC_HISTORY) == BST_CHECKED;
     }
     validate(s);
     for (const auto& endpoint : {s.speech, s.writer()})
@@ -176,7 +179,7 @@ static INT_PTR CALLBACK dialogProc(HWND dlg, UINT msg, WPARAM w, LPARAM l) {
             wchar_t cls[24]{}; GetClassNameW(cd->hdr.hwndFrom, cls, 24);
             if (!_wcsicmp(cls, L"Button")) {
                 auto id = static_cast<int>(cd->hdr.idFrom);
-                bool check = id == IDC_CONTEXT || id == IDC_WINDOWS || id == IDC_LIVE_ENABLE;
+                bool check = id == IDC_CONTEXT || id == IDC_WINDOWS || id == IDC_LIVE_ENABLE || id == IDC_HISTORY;
                 bool checked = SendMessageW(cd->hdr.hwndFrom, BM_GETCHECK, 0, 0) == BST_CHECKED;
                 RECT rect = cd->rc;
                 HDC dc = cd->hdc;
