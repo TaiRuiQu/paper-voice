@@ -32,6 +32,31 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def check_request(self, body):
+        if self.server.task == "asr" and self.path.startswith("/speechtotext/"):
+            assert self.path == "/speechtotext/transcriptions:transcribe?api-version=2025-10-15"
+            assert "Authorization" not in self.headers
+            subscription_key = self.headers["Ocp-Apim-Subscription-Key"]
+            if subscription_key == "bad-key":
+                self.stages.append("azure-error")
+                return 401, {}
+            assert subscription_key == "azure-test-token"
+            packet = BytesParser(policy=policy.default).parsebytes(
+                f"Content-Type: {self.headers['Content-Type']}\r\n\r\n".encode() + body)
+            form = {part.get_param("name", header="content-disposition"): part.get_payload(decode=True)
+                    for part in packet.iter_parts()}
+            assert set(form) == {"audio", "definition"}
+            with wave.open(io.BytesIO(form["audio"]), "rb") as audio:
+                assert (audio.getnchannels(), audio.getframerate(), audio.getsampwidth(), audio.getnframes()) == (1, 16000, 2, 3200)
+            definition = json.loads(form["definition"])
+            if "enhancedMode" in definition:
+                assert definition["enhancedMode"] == {"enabled": True, "model": "MAI-Transcribe-2.5"}
+                assert definition["locales"] == ["zh"] and definition["phraseList"] == {"phrases": ["OpenRouter"]}
+                self.stages.append("azure-mai")
+            else:
+                assert "locales" not in definition and "phraseList" not in definition
+                self.stages.append("azure-standard")
+            return 200, {"combinedPhrases": [{"channel": 0, "text": "周四去开会。"}],
+                         "phrases": [{"text": "Should not be included"}]}
         if self.server.task == "asr":
             assert self.path == "/v1/audio/transcriptions"
             assert self.headers["Authorization"] == "Bearer asr-test-token"
@@ -115,4 +140,4 @@ if __name__ == "__main__":
             asr.shutdown()
             llm.shutdown()
     assert not Fixture.failures, Fixture.failures
-    assert Fixture.stages == ["audio:prompt", "rewrite", "learn", "no_context", "empty", "audio:keyterms[]", "audio:", "error"], Fixture.stages
+    assert Fixture.stages == ["audio:prompt", "rewrite", "learn", "no_context", "empty", "audio:keyterms[]", "audio:", "error", "azure-mai", "azure-standard", "azure-error"], Fixture.stages

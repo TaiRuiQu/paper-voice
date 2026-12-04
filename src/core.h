@@ -28,16 +28,18 @@ struct Endpoint {
     Text base = L"https://openrouter.ai/api/v1";
     Text key;
 };
-enum class LiveProvider { microsoft, elevenLabs };
+enum class SpeechProvider { openAiCompatible, azureSpeech };
+inline constexpr wchar_t azureMaiModel[] = L"MAI-Transcribe-2.5";
 inline constexpr wchar_t scribeModel[] = L"scribe_v3_live";
 struct Settings {
     Endpoint speech, writing;
-    Endpoint streaming{L"", L""};
-    Text streamingModel = L"mai-transcribe-2-streaming";
-    LiveProvider liveProvider = LiveProvider::microsoft;
+    SpeechProvider speechProvider = SpeechProvider::openAiCompatible;
+    Endpoint azureSpeech{L"", L""};
+    Text azureLocale;
+    Text azureModel = azureMaiModel;
     Endpoint elevenLabs{L"https://api.elevenlabs.io/v1", L""};
-    const Endpoint& liveEndpoint() const { return liveProvider == LiveProvider::elevenLabs ? elevenLabs : streaming; }
-    Text liveModel() const { return liveProvider == LiveProvider::elevenLabs ? scribeModel : streamingModel; }
+    const Endpoint& liveEndpoint() const { return elevenLabs; }
+    Text liveModel() const { return scribeModel; }
     bool live = false;
     Text asr = L"openai/gpt-4o-transcribe";
     Text llm = L"openai/gpt-5.4-mini";
@@ -46,6 +48,7 @@ struct Settings {
     bool context = true, windows = true, history = false;
     Words words;
     Endpoint writer() const;
+    Text speechName() const { return speechProvider == SpeechProvider::azureSpeech ? (azureModel.empty() ? Text(L"Azure Speech") : azureModel) : asr; }
 };
 std::filesystem::path configPath();
 Settings load(const std::filesystem::path& path);
@@ -72,6 +75,7 @@ std::optional<Span> insertedSpan(const Text& before, const Text& after, const Te
 std::optional<Text> correctedSpan(const Span& span, const Text& after);
 bool plausibleTerm(const Text& word, const Text& before, const Text& after);
 Text transcribe(const Settings&, const std::vector<short>&);
+Text transcribeAzureSpeech(const Endpoint&, const Text& locale, const Text& model, const std::vector<short>&, const Words& dictionary);
 Text rewrite(const Settings&, const Text& draft, const Context&);
 Words learn(const Settings&, const Text& before, const Text& after);
 }

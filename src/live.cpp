@@ -14,12 +14,6 @@ using namespace winrt::Windows::Storage::Streams;
 using winrt::Windows::Security::Cryptography::CryptographicBuffer;
 using namespace std::chrono_literals;
 
-static JsonObject configuration(const Text& model) {
-    auto event = JsonObject::Parse(LR"({"type":"session.update","session":{"type":"transcription","audio":{"input":{"format":{"type":"audio/pcm","rate":16000},"transcription":{},"turn_detection":null}}}})");
-    auto input = event.GetNamedObject(L"session").GetNamedObject(L"audio").GetNamedObject(L"input");
-    input.GetNamedObject(L"transcription").Insert(L"model", JsonValue::CreateStringValue(model));
-    return event;
-}
 template<class Operation>
 static void awaitNetwork(const Operation& operation) {
     if (operation.wait_for(5s) == AsyncStatus::Started) {
@@ -32,32 +26,18 @@ void LiveTranscription::receive(const Text& message) {
     auto event = JsonObject::Parse(message);
     std::lock_guard lock(mutex);
     if (closed) return;
-    if (provider == LiveProvider::elevenLabs) {
-        auto type = event.GetNamedString(L"message_type");
-        if (type == L"session_started") created = true;
-        else if (type == L"partial_transcript") provisional = event.GetNamedString(L"text");
-        else if (type == L"committed_transcript") {
-            Text segment(event.GetNamedString(L"text"));
-            if (!stable.empty() && !segment.empty() && stable.back() < 128 && segment.front() < 128 &&
-                !iswspace(stable.back()) && iswalnum(segment.front())) stable += L' ';
-            stable += segment;
-            provisional.clear();
-            segmentAcknowledged = true;
-            if (committed) { finalText = trim(stable); completed = true; }
-        } else if (event.HasKey(L"error") || type == L"error") closed = true;
-        changed.notify_all();
-        return;
-    }
-    auto type = event.GetNamedString(L"type");
-    if (type == L"session.created") created = true;
-    else if (type == L"session.updated") configured = true;
-    else if (type == L"conversation.item.input_audio_transcription.delta") {
-        stable += event.GetNamedString(L"delta"); provisional.clear();
-    } else if (type == L"conversation.item.input_audio_transcription.intermediate") {
-        provisional = event.GetNamedString(L"intermediate");
-    } else if (type == L"conversation.item.input_audio_transcription.completed" && committed) {
-        finalText = trim(Text(event.GetNamedString(L"transcript"))); completed = true;
-    } else if (type == L"error" || type == L"conversation.item.input_audio_transcription.failed") closed = true;
+    auto type = event.GetNamedString(L"message_type");
+    if (type == L"session_started") created = true;
+    else if (type == L"partial_transcript") provisional = event.GetNamedString(L"text");
+    else if (type == L"committed_transcript") {
+        Text segment(event.GetNamedString(L"text"));
+        if (!stable.empty() && !segment.empty() && stable.back() < 128 && segment.front() < 128 &&
+            !iswspace(stable.back()) && iswalnum(segment.front())) stable += L' ';
+        stable += segment;
+        provisional.clear();
+        segmentAcknowledged = true;
+        if (committed) { finalText = trim(stable); completed = true; }
+    } else if (event.HasKey(L"error") || type == L"error") closed = true;
     changed.notify_all();
 }
 void LiveTranscription::append(std::span<const short> samples) {
@@ -98,8 +78,7 @@ void LiveTranscription::run(const Endpoint& endpoint, const Text& model) {
         socket = MessageWebSocket{};
         socket.Control().MessageType(SocketMessageType::Utf8);
         socket.Control().MaxMessageSize(1024 * 1024);
-        const bool eleven = provider == LiveProvider::elevenLabs;
-        if (!endpoint.key.empty()) socket.SetRequestHeader(eleven ? L"xi-api-key" : L"api-key", endpoint.key);
+        if (!endpoint.key.empty()) socket.SetRequestHeader(L"xi-api-key", endpoint.key);
         auto weak = weak_from_this();
         socket.MessageReceived([weak](auto&&, const MessageWebSocketMessageReceivedEventArgs& args) {
             if (auto self = weak.lock()) {
@@ -113,9 +92,8 @@ void LiveTranscription::run(const Endpoint& endpoint, const Text& model) {
         Text url = endpoint.base;
         while (url.ends_with(L"/")) url.pop_back();
         url.replace(0, 4, L"ws"); // Settings validation permits HTTPS and loopback HTTP.
-        if (eleven) url += L"/speech-to-text/realtime?model_id=" + model +
+        url += L"/speech-to-text/realtime?model_id=" + model +
             L"&audio_format=pcm_16000&commit_strategy=manual&no_verbatim=false&multilang_mode=true";
-        else url += L"/realtime?intent=transcription";
         awaitNetwork(socket.ConnectAsync(Uri(url)));
         DataWriter writer(socket.OutputStream());
         auto send = [&](const winrt::hstring& json) {
@@ -128,13 +106,7 @@ void LiveTranscription::run(const Endpoint& endpoint, const Text& model) {
                 throw Error(L"实时会话已结束。");
         };
         waitFor(created);
-        if (!eleven) {
-            send(configuration(model).Stringify());
-            waitFor(configured);
-        }
-        const auto commitEvent = eleven
-            ? LR"({"message_type":"input_audio_chunk","audio_base_64":"","sample_rate":16000,"commit":true})"
-            : LR"({"type":"input_audio_buffer.commit"})";
+        const auto commitEvent = LR"({"message_type":"input_audio_chunk","audio_base_64":"","sample_rate":16000,"commit":true})";
         size_t segmentSamples = 0;
         for (;;) {
             std::vector<short> chunk;
@@ -147,7 +119,7 @@ void LiveTranscription::run(const Endpoint& endpoint, const Text& model) {
             }
             // Commit long Scribe recordings in order, before the service's automatic
             // segment limit. Only the final acknowledgement may complete finish().
-            if (eleven && segmentSamples + chunk.size() > 16000 * 24) {
+            if (segmentSamples + chunk.size() > 16000 * 24) {
                 { std::lock_guard lock(mutex); segmentAcknowledged = false; }
                 send(commitEvent);
                 waitFor(segmentAcknowledged);
@@ -156,12 +128,10 @@ void LiveTranscription::run(const Endpoint& endpoint, const Text& model) {
             auto bytes = reinterpret_cast<const uint8_t*>(chunk.data());
             auto audio = CryptographicBuffer::CreateFromByteArray({bytes, bytes + chunk.size() * sizeof(short)});
             JsonObject event;
-            if (eleven) {
-                event.Insert(L"message_type", JsonValue::CreateStringValue(L"input_audio_chunk"));
-                event.Insert(L"sample_rate", JsonValue::CreateNumberValue(16000));
-                segmentSamples += chunk.size();
-            } else event.Insert(L"type", JsonValue::CreateStringValue(L"input_audio_buffer.append"));
-            event.Insert(eleven ? L"audio_base_64" : L"audio", JsonValue::CreateStringValue(CryptographicBuffer::EncodeToBase64String(audio)));
+            event.Insert(L"message_type", JsonValue::CreateStringValue(L"input_audio_chunk"));
+            event.Insert(L"sample_rate", JsonValue::CreateNumberValue(16000));
+            segmentSamples += chunk.size();
+            event.Insert(L"audio_base_64", JsonValue::CreateStringValue(CryptographicBuffer::EncodeToBase64String(audio)));
             send(event.Stringify());
         }
         bool sendCommit;

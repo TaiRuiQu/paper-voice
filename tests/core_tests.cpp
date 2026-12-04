@@ -51,25 +51,43 @@ static void coreTests() {
     expect(s.writer().key.empty(), "different endpoint never inherits the ASR key");
     s.writing.key = L"writer-fixture-only";
     s.effort = L"low";
-    s.live = true; s.streaming = {L"http://localhost:1234/mai/v1", L"live-fixture-only"};
+    s.live = true;
+    s.speechProvider = SpeechProvider::azureSpeech;
+    s.azureSpeech = {L"https://example.cognitiveservices.azure.com", L"azure-fixture-only"};
+    s.azureLocale = L"zh";
     s.elevenLabs.key = L"eleven-fixture-only";
-    s.liveProvider = LiveProvider::elevenLabs;
     auto path = std::filesystem::temp_directory_path() / (L"pv-test-" + std::to_wstring(GetCurrentProcessId())) / L"settings.json";
     save(s,path); auto restored = load(path);
     expect(restored.speech.key == s.speech.key && restored.writing.key == s.writing.key && restored.writing.base == s.writing.base &&
         restored.words == words && !restored.context && restored.delay == 3 && restored.effort == L"low" &&
-        restored.live && restored.streaming.base == s.streaming.base && restored.streaming.key == s.streaming.key, "settings roundtrip");
+        restored.live && restored.speechProvider == SpeechProvider::azureSpeech && restored.azureSpeech.base == s.azureSpeech.base &&
+        restored.azureSpeech.key == s.azureSpeech.key && restored.azureLocale == L"zh" && restored.speechName() == azureMaiModel,
+        "settings roundtrip");
     std::ifstream source(path); std::string raw{std::istreambuf_iterator<char>(source), {}};
-    expect(restored.liveProvider == LiveProvider::elevenLabs && restored.liveModel() == L"scribe_v3_live" &&
+    expect(restored.liveModel() == L"scribe_v3_live" &&
         restored.liveEndpoint().base == L"https://api.elevenlabs.io/v1" && restored.liveEndpoint().key == s.elevenLabs.key,
         "independent Scribe settings");
     source.close();
     expect(raw.find("fixture-only") == std::string::npos, "credentials encrypted");
     std::ofstream(path) << R"({"base":"https://example.com/legacy","hotkey":0})";
     auto legacy = load(path);
-    expect(!legacy.live && legacy.effort.empty() && legacy.liveProvider == LiveProvider::microsoft, "existing profile defaults");
+    expect(!legacy.live && legacy.effort.empty() && legacy.speechProvider == SpeechProvider::openAiCompatible, "existing profile defaults");
     expect(legacy.speech.base == L"https://example.com/legacy" && legacy.speech.base == legacy.writing.base && legacy.hotkey == 0, "migration");
+    std::ofstream(path) << R"({"live":true,"liveProvider":"microsoft","liveCredential":"discarded-invalid-data"})";
+    expect(!load(path).live, "former MAI profiles stop realtime without decrypting obsolete key");
+    std::ofstream(path) << R"({"live":true,"liveBase":"https://example.com/mai/v1"})";
+    expect(!load(path).live, "former implicit MAI profiles stop realtime");
+    std::ofstream(path) << "{\"live\":true,\"liveProvider\":\"elevenlabs\",\"elevenLabsCredential\":\"" << utf8(sealText(s.elevenLabs.key)) << "\"}";
+    expect(load(path).live && load(path).elevenLabs.key == s.elevenLabs.key, "existing ElevenLabs remains enabled");
+    s.azureModel = L"";
+    save(s, path);
+    auto standard = load(path);
+    expect(standard.azureModel.empty() && standard.speechName() == L"Azure Speech", "standard Azure model survives reload");
+    s.writing = {s.azureSpeech.base, L""};
+    expect(s.writer().key.empty(), "Azure key never reused by rewriter");
+    expect(raw.find("liveProvider") == std::string::npos && raw.find("liveCredential") == std::string::npos, "old MAI settings no longer saved");
     std::filesystem::remove(path); std::filesystem::remove(path.parent_path());
+    s.speechProvider = SpeechProvider::openAiCompatible;
     s.speech.base = L"http://example.com/v1";
     try { validate(s); } catch (const Error&) { return; }
     throw std::runtime_error("unsafe remote URL accepted");
@@ -117,11 +135,20 @@ static void apiTests(const Text& asr, const Text& llm) {
     expect(rewrite(s,L"呃，嗯",c).empty(), "filler-only dictation rewrites to nothing");
     s.bias = 1; transcribe(s, samples);
     s.bias = 2; transcribe(s, samples);
-    s.asr = L"fail";
-    try { transcribe(s, samples); } catch (const Error& e) {
-        expect(std::string(e.what()).find("401") != std::string::npos, "HTTP error reported"); return;
-    }
-    throw std::runtime_error("401 accepted");
+    auto expect401 = [&] {
+        try { transcribe(s, samples); } catch (const Error& e) {
+            expect(std::string(e.what()).find("401") != std::string::npos, "HTTP error reported"); return;
+        }
+        throw std::runtime_error("401 accepted");
+    };
+    s.asr = L"fail"; expect401();
+    s.speechProvider = SpeechProvider::azureSpeech;
+    s.azureSpeech = {asr.substr(0, asr.size() - 4), L"azure-test-token"};
+    s.azureLocale = L"zh"; s.bias = 0;
+    expect(transcribe(s, samples) == L"周四去开会。", "MAI 2.5 direct transcript");
+    s.azureModel.clear(); s.azureLocale.clear(); s.bias = 2;
+    expect(transcribe(s, samples) == L"周四去开会。", "Azure standard direct transcript");
+    s.azureSpeech.key = L"bad-key"; expect401();
 }
 int wmain(int argc, wchar_t** argv) {
     try {
