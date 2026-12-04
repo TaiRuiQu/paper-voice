@@ -93,7 +93,7 @@ public:
     Settings settings;
     std::filesystem::path path;
     Phase phase = Phase::idle;
-    bool dialog = false, hotkeyActive = false, menuOpen = false;
+    bool dialog = false, hotkeyActive = false, menuOpen = false, escape = false, plain = false;
     std::atomic<unsigned> generation{0};
     Text latest, latestNote = L"还没有听写结果。";
     NOTIFYICONDATAW icon{sizeof(icon)};
@@ -122,6 +122,8 @@ public:
         if (phase == Phase::recording) { try { recorder.stop(); } catch (...) {} }
         origin = {};
         phase = Phase::idle;
+        if (escape) UnregisterHotKey(hwnd, EscapeHotkey);
+        escape = false;
         KillTimer(hwnd, WaveTimer); KillTimer(hwnd, MaxDuration);
     }
     void cancel() {
@@ -176,6 +178,8 @@ public:
         if (live) onSamples = [stream = live](auto samples) { stream->append(samples); };
         recorder.start(std::move(onSamples));
         phase = Phase::recording;
+        // A hotkey consumes ESC, so the foreground app never sees the press that cancels.
+        escape = RegisterHotKey(hwnd, EscapeHotkey, MOD_NOREPEAT, VK_ESCAPE) != FALSE;
         std::promise<Context> identity;
         origin = identity.get_future().share();
         std::thread([target, identity = std::move(identity), stream = live, endpoint = settings.liveEndpoint(), model = settings.liveModel()]() mutable {
@@ -199,9 +203,10 @@ public:
         KillTimer(hwnd, WaveTimer); KillTimer(hwnd, MaxDuration);
         auto samples = recorder.stop();
         phase = Phase::transcribing;
+        bool skipRewrite = plain;
         notice(L"转录中", live ? settings.liveModel() : settings.speechName(), 0, HudMode::busy);
         auto id = generation.load();
-        std::thread([this, window = hwnd, dest, id, config = settings, identity = origin, stream = live, pcm = std::move(samples)]() mutable {
+        std::thread([this, window = hwnd, dest, id, skipRewrite, config = settings, identity = origin, stream = live, pcm = std::move(samples)]() mutable {
             Text draft;
             Text source;
             Text recordId;
@@ -224,15 +229,16 @@ public:
                 if (draft.empty()) draft = transcribe(config, pcm);
                 std::vector<short>().swap(pcm);
                 if (generation != id) return;
-                post(window, [this, id, model = config.llm] {
+                if (!skipRewrite) post(window, [this, id, model = config.llm] {
                     if (generation == id) { phase = Phase::rewriting; notice(L"重写中", model, 0, HudMode::busy); }
                 });
-                Text final = rewrite(config, draft, first);
+                Text final = skipRewrite ? draft : rewrite(config, draft, first);
                 if (generation != id) return;
                 HistoryEvent event;
                 event.id = recordId; event.type = L"dictation"; event.at = timestamp();
                 event.status = final.empty() ? L"empty" : L"ok";
-                event.asr = config.speechName(); event.llm = config.llm; event.effort = config.effort;
+                event.asr = config.speechName(); event.effort = config.effort;
+                if (!skipRewrite) event.llm = config.llm;
                 event.live = config.live; event.liveModel = config.liveModel();
                 event.source = source; event.draft = draft; event.written = final;
                 event.dictionary = config.words;
@@ -407,14 +413,15 @@ public:
                 auto& k = input.data.keyboard;
                 // ESC passively cancels an active dictation. A dialog or the tray
                 // menu handles its own ESC, so leave those presses alone.
-                if (!(k.Flags & RI_KEY_BREAK) && k.VKey == VK_ESCAPE && !dialog && !menuOpen && phase != Phase::idle)
+                // Only a fallback when the ESC hotkey could not be registered.
+                if (!(k.Flags & RI_KEY_BREAK) && k.VKey == VK_ESCAPE && !escape && !dialog && !menuOpen && phase != Phase::idle)
                     cancel();
                 if (settings.hotkey == 0) {
                     bool extra = false;
                     if (k.VKey == VK_CONTROL || k.VKey == VK_SHIFT || k.VKey == VK_RCONTROL || k.VKey == VK_RSHIFT)
-                        extra = ((GetAsyncKeyState(VK_LCONTROL) | GetAsyncKeyState(VK_LSHIFT) | GetAsyncKeyState(VK_MENU) |
+                        extra = ((GetAsyncKeyState(VK_LCONTROL) | GetAsyncKeyState(VK_MENU) |
                             GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0;
-                    if (chord.input(k.VKey, k.MakeCode, k.Flags, extra) && !dialog) PostMessageW(hwnd, WM_HOTKEY, 1, 0);
+                    if (chord.input(k.VKey, k.MakeCode, k.Flags, extra) && !dialog) PostMessageW(hwnd, WM_HOTKEY, 1, chord.plain);
                 }
             }
             return DefWindowProcW(hwnd, msg, w, l);
@@ -426,11 +433,21 @@ public:
             case SettingsItem: case DictionaryItem: case LatestItem: case ExportItem: case ClearItem: edit(LOWORD(w)); break;
             }
             return 0;
-        case WM_HOTKEY:
+        case WM_HOTKEY: {
+            if (w == EscapeHotkey) {
+                // The tray menu still closes on ESC while the swallowing hotkey is held.
+                if (menuOpen) EndMenu();
+                else if (phase != Phase::idle) cancel();
+                return 0;
+            }
             if (dialog) return 0;
-            if (phase == Phase::recording) finish();
-            else if (phase == Phase::idle) start();
+            // Left Shift + hotkey writes the raw transcript. Ctrl+Shift hotkeys need both Shifts held.
+            bool shifted = settings.hotkey == 0 ? l != 0 : (GetAsyncKeyState(VK_LSHIFT) & 0x8000) &&
+                (settings.hotkey == 3 || (GetAsyncKeyState(VK_RSHIFT) & 0x8000));
+            if (phase == Phase::recording) { plain = plain || shifted; finish(); }
+            else if (phase == Phase::idle) { plain = shifted; start(); }
             return 0;
+        }
         case WM_TIMER:
             if (w == WaveTimer && phase == Phase::recording) {
                 hud.tick(recorder.level.load());

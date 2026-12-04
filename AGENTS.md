@@ -12,6 +12,7 @@ GitHub Actions（`.github/workflows/release.yml`）：每次推送 `main` 或手
 ## 需求 → 核心逻辑（均在 src/）
 - 主流程编排（开始→录音→转录→重写→写入、generation 取消）与托盘/单实例/ESC/快捷键入口：main.cpp `App::start/finish/insert`、`wWinMain`、`handle`
 - 右 Ctrl+Shift 组合判定：shortcut.h `RightChord`；其它快捷键注册：ui.cpp `registerShortcut`
+- 左 Shift + 快捷键跳过重写：`RightChord::plain` / ui.cpp `ShiftedHotkey` → main.cpp `WM_HOTKEY` 设 `plain`，`finish()` 跳过 `rewrite`；听写中 ESC 由临时热键 `EscapeHotkey` 吞掉（`start` 注册、`idle` 注销）
 - 录音（5 分钟上限、16k 单声道 WAV、波形电平）：audio.cpp `Recorder`；录音时其它播放设备降到 1/4：playback.cpp `PlaybackVolume`
 - HTTP 转录（multipart、prompt/keyterms 词典偏置）：service.cpp `transcribe`/`post`；OpenAI 兼容路径为 `/audio/transcriptions` 和 `/chat/completions`；Azure Speech 直连使用 Fast Transcription REST API
 - 重写校对规则（口语保留/改口/数字/标点/场景判断，第 0 节「以键盘打字为准」总原则）与上下文注入：service.cpp `rewriteRules[]`（中文 raw string）+ `rewrite()`

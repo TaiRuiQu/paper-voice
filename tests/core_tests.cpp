@@ -26,6 +26,11 @@ static void coreTests() {
     expect(!key(VK_SHIFT,true,true) && !key(VK_CONTROL,true,true), "Ctrl+Shift+A is independent");
     key(VK_CONTROL,false,false); key(VK_SHIFT,true,false);
     expect(!key(VK_CONTROL,false,true) && !key(VK_SHIFT,true,true), "left control ignored");
+    auto leftShift = [&](bool up) { return chord.input(VK_SHIFT, 0x2A, up ? RI_KEY_BREAK : 0); };
+    leftShift(false); key(VK_CONTROL,true,false); key(VK_SHIFT,true,false); leftShift(true);
+    expect(!key(VK_SHIFT,true,true) && key(VK_CONTROL,true,true) && chord.plain, "left shift marks a plain chord");
+    key(VK_CONTROL,true,false); key(VK_SHIFT,true,false);
+    expect(!key(VK_SHIFT,true,true) && key(VK_CONTROL,true,true) && !chord.plain, "plain resets");
     const auto wavData = wav({0, 1000, -1000});
     expect(wavData.size() == 50 && wavData.starts_with("RIFF") && wavData.substr(8, 4) == "WAVE" &&
         wavData.substr(36,4) == "data" && wavData[40] == 6, "PCM header");

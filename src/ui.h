@@ -7,6 +7,7 @@
 
 namespace pv {
 inline constexpr const wchar_t* hotkeyNames[]{L"右 Ctrl + 右 Shift", L"Ctrl + Shift + F8", L"Ctrl + Shift + F9", L"Ctrl + Alt + Space"};
+enum : int { ShortcutHotkey = 1, EscapeHotkey = 2, ShiftedHotkey = 3 };
 bool registerShortcut(HWND hwnd, int choice);
 void unregisterShortcut(HWND hwnd, int choice);
 bool settingsDialog(HWND owner, Settings& existing, const std::filesystem::path& path, bool registered);

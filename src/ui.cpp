@@ -28,12 +28,15 @@ bool registerShortcut(HWND hwnd, int choice) {
     if (choice == 0) return watched;
     UINT mods = choice == 3 ? MOD_CONTROL | MOD_ALT : MOD_CONTROL | MOD_SHIFT;
     UINT key = choice == 3 ? VK_SPACE : choice == 1 ? VK_F8 : VK_F9;
-    return RegisterHotKey(hwnd, 1, mods | MOD_NOREPEAT, key) != FALSE;
+    if (!RegisterHotKey(hwnd, ShortcutHotkey, mods | MOD_NOREPEAT, key)) return false;
+    // Left Shift + hotkey skips the rewrite. Ctrl+Shift hotkeys already fire with an extra Shift.
+    if (!(mods & MOD_SHIFT)) RegisterHotKey(hwnd, ShiftedHotkey, mods | MOD_SHIFT | MOD_NOREPEAT, key);
+    return true;
 }
 void unregisterShortcut(HWND hwnd, int choice) {
     RAWINPUTDEVICE keyboard{1, 6, RIDEV_REMOVE, nullptr};
     RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard));
-    if (choice != 0) UnregisterHotKey(hwnd, 1);
+    if (choice != 0) { UnregisterHotKey(hwnd, ShortcutHotkey); UnregisterHotKey(hwnd, ShiftedHotkey); }
 }
 struct DialogData {
     Settings* config{};
