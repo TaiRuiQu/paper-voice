@@ -5,18 +5,25 @@ Windows 10/11 x64 原生托盘听写工具。按下并松开 **右 Ctrl + 右 Sh
 ## 第一次使用
 
 1. 从 [Releases](https://github.com/TaiRuiQu/paper-voice/releases/latest) 下载并打开 `PaperVoice.exe`（自行构建时为 `dist/PaperVoice.exe`）。首次启动会显示设置。以后可双击系统托盘图标打开。
-2. 在「转录」页填写服务地址、API 密钥和转录模型。在「重写」页设置校对服务和推理强度。推理强度留空时不发送，沿用模型自己的设置；重写太慢时可填 `low`、`minimal` 或 `none`（需模型支持，原样经 `reasoning_effort` 参数发送）。重写模型会根据当前应用、输入框内容和口述本身自动判断场景：聊天、评论等日常场景标点从简，文档、邮件等专业场景使用规范标点，并可修正原有列表的 Markdown 排版。两种场景都保留口述措辞和顺序。两个服务地址默认都是 `https://openrouter.ai/api/v1`。使用同一地址时，重写密钥留空即可复用转录密钥。
+2. 在「转录」页选择服务。OpenAI 兼容接口填写服务地址、API 密钥和转录模型；Azure Speech 直连请见下方。在「重写」页设置校对服务和推理强度。推理强度留空时不发送，沿用模型自己的设置；重写太慢时可填 `low`、`minimal` 或 `none`（需模型支持，原样经 `reasoning_effort` 参数发送）。重写模型会根据当前应用、输入框内容和口述本身自动判断场景：聊天、评论等日常场景标点从简，文档、邮件等专业场景使用规范标点，并可修正原有列表的 Markdown 排版。两种场景都保留口述措辞和顺序。两个服务地址默认都是 `https://openrouter.ai/api/v1`。使用同一地址时，重写密钥留空即可复用转录密钥。
 3. 点击保存，在任意可编辑输入框放好光标，按快捷键说话。例如，“周三开会，啊不对，周四，带上 OpenRouter 的文档。”
 4. 在「偏好」中可更换快捷键、切换 3 秒或 5 秒修订学习、控制上传的上下文。录音和阶段提示的胶囊本体固定为 140 × 35 个屏幕物理像素，独立阴影位于框外。浮条跟随 Windows 应用主题。录音使用 Windows 默认输入设备，单次最多五分钟，到时自动转录。
 
-服务地址需要包含版本前缀，例如 `https://openrouter.ai/api/v1` 或 `http://127.0.0.1:8000/v1`。软件会分别追加 `/audio/transcriptions` 和 `/chat/completions`。例如，可以把转录指向本机 OpenAI 兼容的 ASR 服务，把重写指向 OpenRouter。每个服务使用自己目录里的模型 ID；OpenRouter 模型通常带供应商前缀。不同地址的密钥独立保存。旧版单一服务地址会自动用于两页。
+OpenAI 兼容服务地址需要包含版本前缀，例如 `https://openrouter.ai/api/v1` 或 `http://127.0.0.1:8000/v1`。软件会分别追加 `/audio/transcriptions` 和 `/chat/completions`。例如，可以把转录指向本机 OpenAI 兼容的 ASR 服务，把重写指向 OpenRouter。每个服务使用自己目录里的模型 ID；OpenRouter 模型通常带供应商前缀。不同地址的密钥独立保存。旧版单一服务地址会自动用于两页。
+
+## Azure Speech 直连
+
+在「转录」选择 **Azure Speech**，填写 Azure 门户中该 Speech 资源「密钥和终结点」里的资源终结点和 Key。地址填资源本身，例如 `https://<资源名>.cognitiveservices.azure.com`，不要加 API 路径。转录音频直接发给 Azure，不需要 OpenRouter；「重写」仍使用自己独立的服务配置。切回 OpenAI 兼容接口时，原有配置仍保留。
+
+- 默认模型为 **MAI-Transcribe-2.5**。Speech Fast Transcription API 在请求里选模型，不需要另建模型部署；资源须位于[支持的 Azure 区域](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe#supported-regions-for-mai-transcribe-2-and-mai-transcribe-25)。
+- 也可选择 **Azure 标准快速转录**。语言留空自动识别；如需指定，MAI 用 `zh` / `en`，标准快速转录用 `zh-CN` / `en-US`。两种模式都在停录后转录。
+- 个人词典以 Azure 短语列表发送；选「仅在重写时使用」则不随音频发送词典。
 
 ## 实时转写
 
-在「实时」页勾选「实时转写」，选择服务并保存。两家的连接设置和密钥分别保存，可以来回切换。
+在「实时」页勾选「实时转写」，填写 **ElevenLabs Scribe v3 Live** 的 API 密钥并保存。服务地址默认是 `https://api.elevenlabs.io/v1`，模型固定为 `scribe_v3_live`。录音时开启多语言识别，保留口头停顿词和自我更正。[ElevenLabs 实时转录接口](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime)
 
-- **ElevenLabs Scribe v3 Live** 已预填服务地址 `https://api.elevenlabs.io/v1`，填入 ElevenLabs API 密钥即可使用 `scribe_v3_live`。录音时开启多语言识别，保留口头停顿词和自我更正。[ElevenLabs 实时转录接口](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime)
-- **Microsoft Azure MAI** 使用 `https://<资源名>.services.ai.azure.com/mai/v1`、该资源的 API 密钥和流式模型的部署名称。支持同一 WebSocket 协议的本机服务也可使用。已有实时设置会继续使用此选项。[微软实时转写接口](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe-2-streaming-realtime)
+旧版已启用的 ElevenLabs 设置会保留。原来选 Azure MAI 实时的配置升级后会关闭实时，不会自动把音频改发给 ElevenLabs。
 
 启用后，录音期间会分块发送麦克风音频，浮条上方显示临时字幕。确认后使用服务返回的最终稿进行校对。若实时服务中断或未能返回最终稿，程序会将保留的整段录音发给「转录」页的服务。「最近一次听写」会标明使用的模型及是否发生回退。取消会关闭实时会话并丢弃本次结果，已发送的音频可能已经被实时服务处理。
 

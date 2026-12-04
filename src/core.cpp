@@ -119,14 +119,22 @@ static void validateEndpoint(const Endpoint& endpoint) {
     if (endpoint.key.find_first_of(L"\r\n") != Text::npos) throw Error(L"密钥包含无效换行。");
 }
 void validate(const Settings& s) {
-    validateEndpoint(s.speech); validateEndpoint(s.writing);
+    validateEndpoint(s.writing);
+    if (s.speechProvider == SpeechProvider::azureSpeech) {
+        if (trim(s.azureSpeech.base).empty() || trim(s.azureSpeech.key).empty())
+            throw Error(L"请填写 Azure Speech 资源终结点和 API 密钥。");
+        validateEndpoint(s.azureSpeech);
+        if (!s.azureModel.empty() && s.azureModel != azureMaiModel) throw Error(L"Azure Speech 模型设置无效。");
+    } else {
+        validateEndpoint(s.speech);
+        if (trim(s.asr).empty()) throw Error(L"请填写转录模型 ID。");
+    }
     if (s.live) {
         validateEndpoint(s.liveEndpoint());
-        if (trim(s.liveModel()).empty()) throw Error(L"请填写实时转录部署名称。");
-        if (s.liveProvider == LiveProvider::elevenLabs && trim(s.elevenLabs.key).empty())
+        if (trim(s.elevenLabs.key).empty())
             throw Error(L"请填写 ElevenLabs API 密钥。");
     }
-    if (trim(s.asr).empty() || trim(s.llm).empty()) throw Error(L"请填写转录模型和重写模型 ID。");
+    if (trim(s.llm).empty()) throw Error(L"请填写重写模型 ID。");
     if (s.hotkey < 0 || s.hotkey > 3 || (s.delay != 0 && s.delay != 3 && s.delay != 5) || s.bias < 0 || s.bias > 2)
         throw Error(L"设置选项无效。");
 }
@@ -141,13 +149,17 @@ Settings load(const std::filesystem::path& path) {
     s.writing.base = obj.GetNamedString(L"rewriteBase", previousBase);
     s.asr = obj.GetNamedString(L"asr", s.asr); s.llm = obj.GetNamedString(L"llm", s.llm);
     s.effort = obj.GetNamedString(L"reasoningEffort", L"");
-    s.live = obj.GetNamedBoolean(L"live", false);
-    if (obj.GetNamedString(L"liveProvider", L"microsoft") == L"elevenlabs") s.liveProvider = LiveProvider::elevenLabs;
+    if (obj.GetNamedString(L"asrProvider", L"") == L"azureSpeech") s.speechProvider = SpeechProvider::azureSpeech;
+    s.azureSpeech.base = obj.GetNamedString(L"azureSpeechBase", L"");
+    s.azureSpeech.key = unprotect(Text(obj.GetNamedString(L"azureSpeechCredential", L"")));
+    s.azureLocale = obj.GetNamedString(L"azureSpeechLocale", L"");
+    s.azureModel = obj.GetNamedString(L"azureSpeechModel", s.azureModel);
+    // Do not silently send audio to ElevenLabs when an old profile selected MAI.
+    const bool usedMai = obj.GetNamedString(L"liveProvider", L"") == L"microsoft" ||
+        (!obj.HasKey(L"liveProvider") && (obj.HasKey(L"liveBase") || obj.HasKey(L"liveCredential") || obj.HasKey(L"liveModel")));
+    s.live = !usedMai && obj.GetNamedBoolean(L"live", false);
     s.elevenLabs.base = obj.GetNamedString(L"elevenLabsBase", s.elevenLabs.base);
     s.elevenLabs.key = unprotect(Text(obj.GetNamedString(L"elevenLabsCredential", L"")));
-    s.streaming.base = obj.GetNamedString(L"liveBase", L"");
-    s.streaming.key = unprotect(Text(obj.GetNamedString(L"liveCredential", L"")));
-    s.streamingModel = obj.GetNamedString(L"liveModel", s.streamingModel);
     s.speech.key = unprotect(Text(obj.GetNamedString(L"asrCredential", obj.GetNamedString(L"credential", L""))));
     s.writing.key = unprotect(Text(obj.GetNamedString(L"rewriteCredential", L"")));
     s.hotkey = static_cast<int>(obj.GetNamedNumber(L"hotkey", 0));
@@ -167,9 +179,10 @@ void save(const Settings& s, const std::filesystem::path& path) {
     str(L"asrCredential", protect(s.speech.key)); str(L"rewriteCredential", protect(s.writing.key));
     str(L"asr", s.asr); str(L"llm", s.llm); str(L"reasoningEffort", s.effort);
     o.Insert(L"live", JsonValue::CreateBooleanValue(s.live));
-    str(L"liveProvider", s.liveProvider == LiveProvider::elevenLabs ? L"elevenlabs" : L"microsoft");
+    str(L"asrProvider", s.speechProvider == SpeechProvider::azureSpeech ? L"azureSpeech" : L"openAiCompatible");
+    str(L"azureSpeechBase", s.azureSpeech.base); str(L"azureSpeechCredential", protect(s.azureSpeech.key));
+    str(L"azureSpeechLocale", s.azureLocale); str(L"azureSpeechModel", s.azureModel);
     str(L"elevenLabsBase", s.elevenLabs.base); str(L"elevenLabsCredential", protect(s.elevenLabs.key));
-    str(L"liveBase", s.streaming.base); str(L"liveCredential", protect(s.streaming.key)); str(L"liveModel", s.streamingModel);
     o.Insert(L"hotkey", JsonValue::CreateNumberValue(s.hotkey)); o.Insert(L"delay", JsonValue::CreateNumberValue(s.delay));
     o.Insert(L"bias", JsonValue::CreateNumberValue(s.bias));
     o.Insert(L"context", JsonValue::CreateBooleanValue(s.context)); o.Insert(L"windows", JsonValue::CreateBooleanValue(s.windows));

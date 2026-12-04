@@ -171,7 +171,7 @@ public:
         DWORD pid{}; GetWindowThreadProcessId(target, &pid);
         if (!target || pid == GetCurrentProcessId()) { notice(L"选择位置", L"点击目标输入框，再按录音快捷键"); return; }
         ++generation;
-        if (settings.live) live = std::make_shared<LiveTranscription>(settings.liveProvider);
+        if (settings.live) live = std::make_shared<LiveTranscription>();
         Recorder::Samples onSamples;
         if (live) onSamples = [stream = live](auto samples) { stream->append(samples); };
         recorder.start(std::move(onSamples));
@@ -199,7 +199,7 @@ public:
         KillTimer(hwnd, WaveTimer); KillTimer(hwnd, MaxDuration);
         auto samples = recorder.stop();
         phase = Phase::transcribing;
-        notice(L"转录中", live ? settings.liveModel() : settings.asr, 0, HudMode::busy);
+        notice(L"转录中", live ? settings.liveModel() : settings.speechName(), 0, HudMode::busy);
         auto id = generation.load();
         std::thread([this, window = hwnd, dest, id, config = settings, identity = origin, stream = live, pcm = std::move(samples)]() mutable {
             Text draft;
@@ -218,7 +218,7 @@ public:
                 if (pcm.size() < 1600) throw Error(L"录音太短，请再说一次。");
                 recordId = timestamp() + L"-" + std::to_wstring(id);
                 if (stream) draft = stream->finish();
-                if (stream) source = draft.empty() ? L"实时转录已回退至 " + config.asr + L"。" :
+                if (stream) source = draft.empty() ? L"实时转录已回退至 " + config.speechName() + L"。" :
                     L"实时转录模型为 " + config.liveModel() + L"。";
                 if (generation != id) return;
                 if (draft.empty()) draft = transcribe(config, pcm);
@@ -232,7 +232,7 @@ public:
                 HistoryEvent event;
                 event.id = recordId; event.type = L"dictation"; event.at = timestamp();
                 event.status = final.empty() ? L"empty" : L"ok";
-                event.asr = config.asr; event.llm = config.llm; event.effort = config.effort;
+                event.asr = config.speechName(); event.llm = config.llm; event.effort = config.effort;
                 event.live = config.live; event.liveModel = config.liveModel();
                 event.source = source; event.draft = draft; event.written = final;
                 event.dictionary = config.words;
@@ -254,7 +254,7 @@ public:
                     HistoryEvent event;
                     event.id = recordId.empty() ? timestamp() + L"-" + std::to_wstring(id) : recordId;
                     event.type = L"dictation"; event.at = timestamp(); event.status = L"rewrite_failed";
-                    event.asr = config.asr; event.llm = config.llm; event.effort = config.effort;
+                    event.asr = config.speechName(); event.llm = config.llm; event.effort = config.effort;
                     event.live = config.live; event.liveModel = config.liveModel();
                     event.source = source; event.draft = draft; event.error = error;
                     logEvent(config, historyPath(path), event);

@@ -13,14 +13,15 @@ static void networkFailure() {
     if (code == ERROR_WINHTTP_TIMEOUT) throw Error(L"请求超时，请检查网络或更换模型。");
     throw Error(L"无法连接模型服务，Windows 错误 " + std::to_wstring(code) + L"。请检查服务地址与代理。");
 }
-static JsonObject post(const Endpoint& config, const Text& endpoint, const Text& type, std::string& body) {
+static JsonObject post(const Endpoint& config, const Text& endpoint, const Text& type, std::string& body, bool azureSpeech = false) {
     Text url = config.base;
     while (url.ends_with(L"/")) url.pop_back();
     url += endpoint;
     URL_COMPONENTS parts{sizeof(URL_COMPONENTS)};
-    parts.dwHostNameLength = parts.dwUrlPathLength = DWORD(-1);
+    parts.dwHostNameLength = parts.dwUrlPathLength = parts.dwExtraInfoLength = DWORD(-1);
     if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts)) throw Error(L"服务地址无效。");
     Text host(parts.lpszHostName, parts.dwHostNameLength), path(parts.lpszUrlPath, parts.dwUrlPathLength);
+    if (parts.dwExtraInfoLength) path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
     Handle session(WinHttpOpen(L"PaperVoice/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0), WinHttpCloseHandle);
     if (!session) networkFailure();
     WinHttpSetTimeouts(session.get(), 10000, 15000, 60000, 90000);
@@ -32,7 +33,10 @@ static JsonObject post(const Endpoint& config, const Text& endpoint, const Text&
     DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     if (!WinHttpSetOption(request.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect))) networkFailure();
     Text headers = L"Content-Type: " + type + L"\r\n";
-    if (!config.key.empty()) headers += L"Authorization: Bearer " + config.key + L"\r\n";
+    if (!config.key.empty()) {
+        headers += azureSpeech ? L"Ocp-Apim-Subscription-Key: " : L"Authorization: Bearer ";
+        headers += config.key + L"\r\n";
+    }
     DWORD length = static_cast<DWORD>(body.size());
     if (!WinHttpSendRequest(request.get(), headers.c_str(), DWORD(-1), body.data(), length, length, 0) ||
         !WinHttpReceiveResponse(request.get(), nullptr)) networkFailure();
@@ -42,6 +46,9 @@ static JsonObject post(const Endpoint& config, const Text& endpoint, const Text&
         Text reason = status == 401 || status == 403 ? L"请检查密钥与模型权限。" :
             status == 402 ? L"账户余额不足。" : status == 429 ? L"服务达到速率限制，请稍后再试。" :
             status == 404 ? L"请检查服务地址和模型 ID。" : status == 400 ? L"请检查模型 ID、音频格式、热词模式和推理强度。" : L"请检查服务状态与设置。";
+        if (azureSpeech && (status == 401 || status == 403)) reason = L"请检查 Azure Speech 资源地址、密钥与权限。";
+        if (azureSpeech && status == 404) reason = L"请检查 Azure Speech 资源地址及所在区域是否支持快速转写。";
+        if (azureSpeech && status == 400) reason = L"请检查 Azure Speech 语言区域和音频格式。";
         throw Error(L"HTTP " + std::to_wstring(status) + L" · " + reason);
     }
     std::string result;
@@ -56,13 +63,19 @@ static JsonObject post(const Endpoint& config, const Text& endpoint, const Text&
     if (!JsonObject::TryParse(wide(result), object)) throw Error(L"服务返回了无效 JSON，请检查服务地址。");
     return object;
 }
-Text transcribe(const Settings& config, const std::vector<short>& samples) {
-    if (samples.size() < 1600) throw Error(L"录音太短，请再说一次。");
+static std::string multipartBoundary() {
     GUID guid{};
     winrt::check_hresult(CoCreateGuid(&guid));
     wchar_t id[40]{};
     StringFromGUID2(guid, id, 40);
-    std::string boundary = "pv-" + utf8(Text(id + 1, 36));
+    return "pv-" + utf8(Text(id + 1, 36));
+}
+Text transcribe(const Settings& config, const std::vector<short>& samples) {
+    if (config.speechProvider == SpeechProvider::azureSpeech)
+        return transcribeAzureSpeech(config.azureSpeech, config.azureLocale, config.azureModel, samples,
+            config.bias == 2 ? Words{} : config.words);
+    if (samples.size() < 1600) throw Error(L"录音太短，请再说一次。");
+    auto boundary = multipartBoundary();
     std::string body;
     auto field = [&](std::string name, const Text& value) {
         body += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + utf8(value) + "\r\n";
@@ -90,6 +103,43 @@ static JsonArray strings(const Words& words) {
     JsonArray arr;
     for (const auto& s : words) arr.Append(JsonValue::CreateStringValue(s));
     return arr;
+}
+Text transcribeAzureSpeech(const Endpoint& endpoint, const Text& locale, const Text& model, const std::vector<short>& samples, const Words& dictionary) {
+    if (samples.size() < 1600) throw Error(L"录音太短，请再说一次。");
+    if (endpoint.key.empty()) throw Error(L"请填写 Azure Speech 密钥。");
+    JsonObject definition;
+    auto selectedLocale = trim(locale);
+    if (!selectedLocale.empty()) definition.Insert(L"locales", strings(Words{selectedLocale}));
+    if (!dictionary.empty()) {
+        JsonObject phraseList;
+        phraseList.Insert(L"phrases", strings(dictionary));
+        definition.Insert(L"phraseList", phraseList);
+    }
+    if (!model.empty()) {
+        JsonObject enhancedMode;
+        enhancedMode.Insert(L"enabled", JsonValue::CreateBooleanValue(true));
+        enhancedMode.Insert(L"model", JsonValue::CreateStringValue(model));
+        definition.Insert(L"enhancedMode", enhancedMode);
+    } else {
+        definition.Insert(L"profanityFilterMode", JsonValue::CreateStringValue(L"None"));
+    }
+    auto boundary = multipartBoundary();
+    std::string body = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"definition\"\r\n\r\n";
+    body += utf8(Text(definition.Stringify()));
+    body += "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"dictation.wav\"\r\nContent-Type: audio/wav\r\n\r\n";
+    body += wav(samples);
+    body += "\r\n--" + boundary + "--\r\n";
+    auto response = post(endpoint, L"/speechtotext/transcriptions:transcribe?api-version=2025-10-15",
+        L"multipart/form-data; boundary=" + wide(boundary), body, true);
+    auto combined = response.GetNamedArray(L"combinedPhrases", JsonArray{});
+    Words transcripts;
+    for (const auto& part : combined) {
+        if (part.ValueType() != JsonValueType::Object) continue;
+        auto transcript = trim(Text(part.GetObject().GetNamedString(L"text", L"")));
+        if (!transcript.empty()) transcripts.push_back(transcript);
+    }
+    if (transcripts.empty()) throw Error(L"Azure Speech 没有识别到文字。");
+    return join(transcripts, L"\n");
 }
 static void put(JsonObject& o, const wchar_t* key, const Text& s) {
     o.Insert(key, JsonValue::CreateStringValue(s));

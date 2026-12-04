@@ -112,8 +112,6 @@ def run(executable, server, profile, live=None):
         raise RuntimeError("A desktop test is already running")
     path = Path(profile, "settings.json")
     config = {"base": f"http://127.0.0.1:{server.server_port}/v1", "delay": 3, "hotkey": 0, "windows": False}
-    if live:
-        config.update(live=not live.eleven, liveBase=live.base if not live.eleven else "", liveModel="test-deployment")
     path.write_text(json.dumps(config), encoding="utf-8")
     prior = foreground()
     host = create(0x40000, "STATIC", "Paper Voice · 集成测试", 0x10CF0000, 50, 50, 320, 130, None, None, None, None)
@@ -127,23 +125,21 @@ def run(executable, server, profile, live=None):
         # Let Explorer finish its startup tray notification before acquiring
         # focus for the delayed read of the test editor.
         pump(2.8)
-        if live and live.eleven:
+        if live:
             post(tray, 0x0111, 10, 0)
             settings = until(lambda: find("#32770", "Paper Voice · 听写设置"))
             until(lambda: visible(settings) and visible(item(settings, 1017)))
             send(item(settings, 1017), 0x00F5, 0, 0)  # Live tab
             send(item(settings, 1031), 0x00F5, 0, 0)  # Enable streaming
-            provider = item(settings, 1038)
-            until(lambda: visible(provider))
-            send(provider, 0x014E, 1, 0)
-            send(settings, 0x0111, (1 << 16) | 1038, provider)  # CBN_SELCHANGE
-            assert visible(item(settings, 1041)) and not visible(item(settings, 1035))
+            until(lambda: visible(item(settings, 1041)))
             for control, value in ((1040, live.base), (1041, "scribe-fixture")):
                 buf = c.create_unicode_buffer(value)
                 send(item(settings, control), 0x000C, 0, c.addressof(buf))  # WM_SETTEXT
             post(settings, 0x0111, 1, 0)
             until(lambda: not u.IsWindow(settings))
-            assert json.loads(path.read_text(encoding="utf-8"))["liveProvider"] == "elevenlabs"
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            assert saved["live"] and saved["elevenLabsBase"] == live.base and saved["elevenLabsCredential"]
+            assert "liveProvider" not in saved
         current = c.windll.kernel32.GetCurrentThreadId()
         def focus_fixture(window=host, field=editor):
             active = window_thread(foreground(), None)
@@ -202,7 +198,7 @@ def run(executable, server, profile, live=None):
         pump(.6)
         if live:
             until(live.audio[1].is_set)
-            caption = "换到实时字幕" if live.eleven else "实时字幕"
+            caption = "换到实时字幕"
             until(lambda: visible(find("STATIC", caption)))
         set_text(editor, "周报（更新）：")
         send(editor, 0xB1, len("周报（更新）："), len("周报（更新）："))

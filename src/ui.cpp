@@ -61,14 +61,14 @@ static void showPage(HWND dlg, int selected) {
     auto group = [&](int tab, std::initializer_list<int> controls) {
         for (int id : controls) ShowWindow(GetDlgItem(dlg, id), selected == tab ? SW_SHOW : SW_HIDE);
     };
-    group(IDC_TAB_SPEECH, {IDC_S_LABEL1, IDC_BASE, IDC_S_LABEL2, IDC_KEY, IDC_S_LABEL3, IDC_ASR});
+    group(IDC_TAB_SPEECH, {IDC_ASR_PROVIDER_LABEL, IDC_ASR_PROVIDER});
+    const bool azure = SendDlgItemMessageW(dlg, IDC_ASR_PROVIDER, CB_GETCURSEL, 0, 0) == 1;
+    for (int id : {IDC_S_LABEL1, IDC_BASE, IDC_S_LABEL2, IDC_KEY, IDC_S_LABEL3, IDC_ASR})
+        ShowWindow(GetDlgItem(dlg, id), selected == IDC_TAB_SPEECH && !azure ? SW_SHOW : SW_HIDE);
+    for (int id : {IDC_AZURE_BASE_LABEL, IDC_AZURE_BASE, IDC_AZURE_KEY_LABEL, IDC_AZURE_KEY, IDC_AZURE_MODEL_LABEL, IDC_AZURE_MODEL, IDC_AZURE_LOCALE_LABEL, IDC_AZURE_LOCALE})
+        ShowWindow(GetDlgItem(dlg, id), selected == IDC_TAB_SPEECH && azure ? SW_SHOW : SW_HIDE);
     group(IDC_TAB_WRITING, {IDC_W_LABEL1, IDC_WRITE_BASE, IDC_W_LABEL2, IDC_WRITE_KEY, IDC_W_LABEL3, IDC_LLM, IDC_W_EFFORT_LABEL, IDC_EFFORT});
-    group(IDC_TAB_LIVE, {IDC_LIVE_ENABLE, IDC_LIVE_PROVIDER_LABEL, IDC_LIVE_PROVIDER, IDC_LIVE_BASE_LABEL, IDC_LIVE_KEY_LABEL});
-    bool eleven = SendDlgItemMessageW(dlg, IDC_LIVE_PROVIDER, CB_GETCURSEL, 0, 0) == 1;
-    for (int id : {IDC_LIVE_BASE, IDC_LIVE_KEY, IDC_LIVE_MODEL_LABEL, IDC_LIVE_MODEL})
-        ShowWindow(GetDlgItem(dlg, id), selected == IDC_TAB_LIVE && !eleven ? SW_SHOW : SW_HIDE);
-    for (int id : {IDC_ELEVEN_BASE, IDC_ELEVEN_KEY})
-        ShowWindow(GetDlgItem(dlg, id), selected == IDC_TAB_LIVE && eleven ? SW_SHOW : SW_HIDE);
+    group(IDC_TAB_LIVE, {IDC_LIVE_ENABLE, IDC_ELEVEN_MODEL_LABEL, IDC_LIVE_BASE_LABEL, IDC_ELEVEN_BASE, IDC_LIVE_KEY_LABEL, IDC_ELEVEN_KEY});
     group(IDC_TAB_OPTIONS, {IDC_P_LABEL1, IDC_HOTKEY, IDC_P_LABEL2, IDC_DELAY, IDC_P_LABEL3, IDC_BIAS, IDC_WINDOWS, IDC_CONTEXT, IDC_HISTORY});
     CheckRadioButton(dlg, IDC_TAB_SPEECH, IDC_TAB_LIVE, selected);
 }
@@ -83,6 +83,12 @@ static void setup(HWND dlg, DialogData& d) {
     if (d.kind == IDD_WORDS) {
         SetDlgItemTextW(dlg, IDC_BODY, join(s.words, L"\r\n").c_str()); return;
     }
+    options(dlg, IDC_ASR_PROVIDER, {L"OpenAI 兼容接口", L"Azure Speech"}, s.speechProvider == SpeechProvider::azureSpeech ? 1 : 0);
+    SetDlgItemTextW(dlg, IDC_AZURE_BASE, s.azureSpeech.base.c_str()); SetDlgItemTextW(dlg, IDC_AZURE_KEY, s.azureSpeech.key.c_str());
+    options(dlg, IDC_AZURE_MODEL, {azureMaiModel, L"Azure 标准快速转录"}, s.azureModel.empty() ? 1 : 0);
+    SetDlgItemTextW(dlg, IDC_AZURE_LOCALE, s.azureLocale.c_str());
+    SendDlgItemMessageW(dlg, IDC_AZURE_BASE, EM_SETCUEBANNER, FALSE, (LPARAM)L"https://资源名.cognitiveservices.azure.com");
+    SendDlgItemMessageW(dlg, IDC_AZURE_LOCALE, EM_SETCUEBANNER, FALSE, (LPARAM)L"留空自动识别");
     SetDlgItemTextW(dlg, IDC_BASE, s.speech.base.c_str()); SetDlgItemTextW(dlg, IDC_KEY, s.speech.key.c_str());
     SetDlgItemTextW(dlg, IDC_WRITE_BASE, s.writing.base.c_str()); SetDlgItemTextW(dlg, IDC_WRITE_KEY, s.writing.key.c_str());
     SendDlgItemMessageW(dlg, IDC_WRITE_KEY, EM_SETCUEBANNER, FALSE, (LPARAM)L"地址相同时可留空，复用转录密钥");
@@ -92,11 +98,7 @@ static void setup(HWND dlg, DialogData& d) {
     SetDlgItemTextW(dlg, IDC_EFFORT, s.effort.c_str());
     SendDlgItemMessageW(dlg, IDC_EFFORT, EM_SETCUEBANNER, FALSE, (LPARAM)L"留空用模型默认，如 low、none");
     CheckDlgButton(dlg, IDC_LIVE_ENABLE, s.live ? BST_CHECKED : BST_UNCHECKED);
-    options(dlg, IDC_LIVE_PROVIDER, {L"Microsoft Azure MAI", L"ElevenLabs Scribe v3 Live"}, s.liveProvider == LiveProvider::elevenLabs ? 1 : 0);
     SetDlgItemTextW(dlg, IDC_ELEVEN_BASE, s.elevenLabs.base.c_str()); SetDlgItemTextW(dlg, IDC_ELEVEN_KEY, s.elevenLabs.key.c_str());
-    SetDlgItemTextW(dlg, IDC_LIVE_BASE, s.streaming.base.c_str()); SetDlgItemTextW(dlg, IDC_LIVE_KEY, s.streaming.key.c_str());
-    SetDlgItemTextW(dlg, IDC_LIVE_MODEL, s.streamingModel.c_str());
-    SendDlgItemMessageW(dlg, IDC_LIVE_BASE, EM_SETCUEBANNER, FALSE, (LPARAM)L"https://资源名.services.ai.azure.com/mai/v1");
     options(dlg, IDC_HOTKEY, {hotkeyNames[0], hotkeyNames[1], hotkeyNames[2], hotkeyNames[3]}, s.hotkey);
     options(dlg, IDC_DELAY, {L"关闭", L"写入 3 秒后检查", L"写入 5 秒后检查"}, s.delay == 3 ? 1 : s.delay == 5 ? 2 : 0);
     options(dlg, IDC_BIAS, {L"提示词（GPT Transcribe / Whisper）", L"关键词列表（支持 keyterms 的服务）", L"仅在重写时使用"}, s.bias);
@@ -127,21 +129,25 @@ static void commit(HWND dlg, DialogData& data) {
     } else {
         auto get = [&](int id) { return trim(controlText(dlg, id)); };
         auto selected = [&](int id) { return static_cast<int>(SendDlgItemMessageW(dlg, id, CB_GETCURSEL, 0, 0)); };
+        s.speechProvider = selected(IDC_ASR_PROVIDER) == 1 ? SpeechProvider::azureSpeech : SpeechProvider::openAiCompatible;
+        s.azureSpeech = {get(IDC_AZURE_BASE), get(IDC_AZURE_KEY)}; s.azureLocale = get(IDC_AZURE_LOCALE);
+        s.azureModel = selected(IDC_AZURE_MODEL) == 1 ? L"" : azureMaiModel;
         s.speech = {get(IDC_BASE), get(IDC_KEY)}; s.writing = {get(IDC_WRITE_BASE), get(IDC_WRITE_KEY)};
         s.asr = get(IDC_ASR); s.llm = get(IDC_LLM); s.effort = get(IDC_EFFORT);
         s.live = IsDlgButtonChecked(dlg, IDC_LIVE_ENABLE) == BST_CHECKED;
-        s.liveProvider = selected(IDC_LIVE_PROVIDER) == 1 ? LiveProvider::elevenLabs : LiveProvider::microsoft;
         s.elevenLabs = {get(IDC_ELEVEN_BASE), get(IDC_ELEVEN_KEY)};
-        s.streaming = {get(IDC_LIVE_BASE), get(IDC_LIVE_KEY)}; s.streamingModel = get(IDC_LIVE_MODEL);
         s.hotkey = selected(IDC_HOTKEY); const int seconds[]{0, 3, 5}; s.delay = seconds[selected(IDC_DELAY)];
         s.bias = selected(IDC_BIAS); s.context = IsDlgButtonChecked(dlg, IDC_CONTEXT) == BST_CHECKED;
         s.windows = IsDlgButtonChecked(dlg, IDC_WINDOWS) == BST_CHECKED;
         s.history = IsDlgButtonChecked(dlg, IDC_HISTORY) == BST_CHECKED;
     }
     validate(s);
-    for (const auto& endpoint : {s.speech, s.writer()})
-        if (endpoint.key.empty() && (endpoint.base == L"https://openrouter.ai/api/v1" || endpoint.base == L"https://openrouter.ai/api/v1/"))
-            throw Error(L"请填写使用 OpenRouter 的服务所需的 API 密钥。");
+    const auto missingOpenRouterKey = [](const Endpoint& endpoint) {
+        return endpoint.key.empty() && (endpoint.base == L"https://openrouter.ai/api/v1" || endpoint.base == L"https://openrouter.ai/api/v1/");
+    };
+    if (s.speechProvider == SpeechProvider::openAiCompatible && missingOpenRouterKey(s.speech))
+        throw Error(L"请填写 OpenRouter 转录服务所需的 API 密钥。");
+    if (missingOpenRouterKey(s.writer())) throw Error(L"请填写重写服务所需的 OpenRouter API 密钥。");
     HWND owner = GetWindow(dlg, GW_OWNER);
     bool switchKey = data.kind == IDD_SETTINGS && (!data.registered || s.hotkey != data.config->hotkey);
     if (switchKey) {
@@ -200,8 +206,8 @@ static INT_PTR CALLBACK dialogProc(HWND dlg, UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_COMMAND && LOWORD(w) >= IDC_TAB_SPEECH && LOWORD(w) <= IDC_TAB_LIVE && HIWORD(w) == BN_CLICKED) {
         showPage(dlg, LOWORD(w)); return TRUE;
     }
-    if (msg == WM_COMMAND && LOWORD(w) == IDC_LIVE_PROVIDER && HIWORD(w) == CBN_SELCHANGE) {
-        showPage(dlg, IDC_TAB_LIVE); return TRUE;
+    if (msg == WM_COMMAND && LOWORD(w) == IDC_ASR_PROVIDER && HIWORD(w) == CBN_SELCHANGE) {
+        showPage(dlg, IDC_TAB_SPEECH); return TRUE;
     }
     if (msg == WM_COMMAND && LOWORD(w) == IDOK) {
         try { commit(dlg, *reinterpret_cast<DialogData*>(GetWindowLongPtrW(dlg, DWLP_USER))); EndDialog(dlg, IDOK); }

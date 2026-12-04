@@ -2,11 +2,12 @@ name: Build, test and release
 
 on:
   push:
-    branches: [main]
+    branches: [main, "verify/**"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 # Every push to main must produce its own release, so queue runs instead of cancelling.
 concurrency:
@@ -19,8 +20,6 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # gh release --generate-notes needs the commit history
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -45,6 +44,24 @@ jobs:
           name: PaperVoice-${{ github.sha }}
           path: build/Release/PaperVoice.exe
           if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: windows
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # gh release --generate-notes needs the commit history
+
+      - name: Download verified executable
+        uses: actions/download-artifact@v4
+        with:
+          name: PaperVoice-${{ github.sha }}
+          path: build/Release
 
       - name: Compute release tag
         id: meta
