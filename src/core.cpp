@@ -150,6 +150,9 @@ Settings load(const std::filesystem::path& path) {
     s.asr = obj.GetNamedString(L"asr", s.asr); s.llm = obj.GetNamedString(L"llm", s.llm);
     s.effort = obj.GetNamedString(L"reasoningEffort", L"");
     if (obj.GetNamedString(L"asrProvider", L"") == L"azureSpeech") s.speechProvider = SpeechProvider::azureSpeech;
+    auto format = obj.GetNamedString(L"rewriteFormat", L"");
+    if (format == L"gemini") s.writerFormat = WriterFormat::gemini;
+    else if (format == L"anthropic") s.writerFormat = WriterFormat::anthropic;
     s.azureSpeech.base = obj.GetNamedString(L"azureSpeechBase", L"");
     s.azureSpeech.key = unprotect(Text(obj.GetNamedString(L"azureSpeechCredential", L"")));
     s.azureLocale = obj.GetNamedString(L"azureSpeechLocale", L"");
@@ -178,6 +181,8 @@ void save(const Settings& s, const std::filesystem::path& path) {
     str(L"asrBase", s.speech.base); str(L"rewriteBase", s.writing.base);
     str(L"asrCredential", protect(s.speech.key)); str(L"rewriteCredential", protect(s.writing.key));
     str(L"asr", s.asr); str(L"llm", s.llm); str(L"reasoningEffort", s.effort);
+    str(L"rewriteFormat", s.writerFormat == WriterFormat::gemini ? L"gemini" :
+        s.writerFormat == WriterFormat::anthropic ? L"anthropic" : L"openAiCompatible");
     o.Insert(L"live", JsonValue::CreateBooleanValue(s.live));
     str(L"asrProvider", s.speechProvider == SpeechProvider::azureSpeech ? L"azureSpeech" : L"openAiCompatible");
     str(L"azureSpeechBase", s.azureSpeech.base); str(L"azureSpeechCredential", protect(s.azureSpeech.key));

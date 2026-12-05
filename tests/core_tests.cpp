@@ -55,7 +55,7 @@ static void coreTests() {
     s.writing.base = L"https://example.com/v1";
     expect(s.writer().key.empty(), "different endpoint never inherits the ASR key");
     s.writing.key = L"writer-fixture-only";
-    s.effort = L"low";
+    s.effort = L"low"; s.writerFormat = WriterFormat::anthropic;
     s.live = true;
     s.speechProvider = SpeechProvider::azureSpeech;
     s.azureSpeech = {L"https://example.cognitiveservices.azure.com", L"azure-fixture-only"};
@@ -66,7 +66,8 @@ static void coreTests() {
     expect(restored.speech.key == s.speech.key && restored.writing.key == s.writing.key && restored.writing.base == s.writing.base &&
         restored.words == words && !restored.context && restored.delay == 3 && restored.effort == L"low" &&
         restored.live && restored.speechProvider == SpeechProvider::azureSpeech && restored.azureSpeech.base == s.azureSpeech.base &&
-        restored.azureSpeech.key == s.azureSpeech.key && restored.azureLocale == L"zh" && restored.speechName() == azureMaiModel,
+        restored.azureSpeech.key == s.azureSpeech.key && restored.azureLocale == L"zh" && restored.speechName() == azureMaiModel &&
+        restored.writerFormat == WriterFormat::anthropic,
         "settings roundtrip");
     std::ifstream source(path); std::string raw{std::istreambuf_iterator<char>(source), {}};
     expect(restored.liveModel() == L"scribe_v3_live" &&
@@ -154,6 +155,10 @@ static void apiTests(const Text& asr, const Text& llm) {
     s.azureModel.clear(); s.azureLocale.clear(); s.bias = 2;
     expect(transcribe(s, samples) == L"周四去开会。", "Azure standard direct transcript");
     s.azureSpeech.key = L"bad-key"; expect401();
+    s.writerFormat = WriterFormat::gemini; s.llm = L"gemini-test";
+    expect(rewrite(s,raw,c) == L"周四开会。", "Google AI Studio rewrite");
+    s.writerFormat = WriterFormat::anthropic; s.llm = L"claude-test";
+    expect(rewrite(s,raw,c) == L"周四开会。", "Anthropic rewrite with cached system prompt");
 }
 int wmain(int argc, wchar_t** argv) {
     try {

@@ -70,10 +70,33 @@ static void showPage(HWND dlg, int selected) {
         ShowWindow(GetDlgItem(dlg, id), selected == IDC_TAB_SPEECH && !azure ? SW_SHOW : SW_HIDE);
     for (int id : {IDC_AZURE_BASE_LABEL, IDC_AZURE_BASE, IDC_AZURE_KEY_LABEL, IDC_AZURE_KEY, IDC_AZURE_MODEL_LABEL, IDC_AZURE_MODEL, IDC_AZURE_LOCALE_LABEL, IDC_AZURE_LOCALE})
         ShowWindow(GetDlgItem(dlg, id), selected == IDC_TAB_SPEECH && azure ? SW_SHOW : SW_HIDE);
-    group(IDC_TAB_WRITING, {IDC_W_LABEL1, IDC_WRITE_BASE, IDC_W_LABEL2, IDC_WRITE_KEY, IDC_W_LABEL3, IDC_LLM, IDC_W_EFFORT_LABEL, IDC_EFFORT});
+    group(IDC_TAB_WRITING, {IDC_WRITE_FORMAT_LABEL, IDC_WRITE_FORMAT, IDC_W_LABEL1, IDC_WRITE_BASE, IDC_W_LABEL2, IDC_WRITE_KEY, IDC_W_LABEL3, IDC_LLM, IDC_W_EFFORT_LABEL, IDC_EFFORT});
     group(IDC_TAB_LIVE, {IDC_LIVE_ENABLE, IDC_ELEVEN_MODEL_LABEL, IDC_LIVE_BASE_LABEL, IDC_ELEVEN_BASE, IDC_LIVE_KEY_LABEL, IDC_ELEVEN_KEY});
     group(IDC_TAB_OPTIONS, {IDC_P_LABEL1, IDC_HOTKEY, IDC_P_LABEL2, IDC_DELAY, IDC_P_LABEL3, IDC_BIAS, IDC_WINDOWS, IDC_CONTEXT, IDC_HISTORY});
     CheckRadioButton(dlg, IDC_TAB_SPEECH, IDC_TAB_LIVE, selected);
+}
+// Indexed by WriterFormat: default Base URL and suggested models for each rewrite API format.
+static const wchar_t* writerBases[]{L"https://openrouter.ai/api/v1", L"https://generativelanguage.googleapis.com/v1beta", L"https://api.anthropic.com/v1"};
+static const Words writerModels[]{
+    {L"openai/gpt-6-luna", L"openai/gpt-5.4-mini", L"openai/gpt-4.1-mini", L"openai/gpt-5.5", L"google/gemini-3.5-flash"},
+    {L"gemini-3.8-flash", L"gemini-3.5-flash", L"gemini-flash-latest"},
+    {L"claude-haiku-5-5", L"claude-sonnet-5-5", L"claude-opus-5-5"}};
+static void writerChoices(HWND dlg, int format) {
+    auto model = controlText(dlg, IDC_LLM);  // CB_RESETCONTENT also clears the edit text.
+    SendDlgItemMessageW(dlg, IDC_LLM, CB_RESETCONTENT, 0, 0);
+    options(dlg, IDC_LLM, writerModels[format]);
+    SetDlgItemTextW(dlg, IDC_LLM, model.c_str());
+}
+static void switchWriterFormat(HWND dlg) {
+    auto format = static_cast<int>(SendDlgItemMessageW(dlg, IDC_WRITE_FORMAT, CB_GETCURSEL, 0, 0));
+    if (format < 0 || format > 2) return;
+    auto base = trim(controlText(dlg, IDC_WRITE_BASE));
+    writerChoices(dlg, format);
+    // Only replace values the user has not customized.
+    if (base.empty() || std::find(std::begin(writerBases), std::end(writerBases), base) != std::end(writerBases)) {
+        SetDlgItemTextW(dlg, IDC_WRITE_BASE, writerBases[format]);
+        SetDlgItemTextW(dlg, IDC_LLM, writerModels[format][0].c_str());
+    }
 }
 static void setup(HWND dlg, DialogData& d) {
     themeDialog(dlg, d);
@@ -96,7 +119,8 @@ static void setup(HWND dlg, DialogData& d) {
     SetDlgItemTextW(dlg, IDC_WRITE_BASE, s.writing.base.c_str()); SetDlgItemTextW(dlg, IDC_WRITE_KEY, s.writing.key.c_str());
     SendDlgItemMessageW(dlg, IDC_WRITE_KEY, EM_SETCUEBANNER, FALSE, (LPARAM)L"地址相同时可留空，复用转录密钥");
     options(dlg, IDC_ASR, {L"openai/gpt-4o-transcribe", L"openai/whisper-large-v3-turbo", L"openai/gpt-4o-mini-transcribe"});
-    options(dlg, IDC_LLM, {L"openai/gpt-5.4-mini", L"openai/gpt-4.1-mini", L"openai/gpt-5.5", L"google/gemini-3.5-flash"});
+    options(dlg, IDC_WRITE_FORMAT, {L"OpenAI 兼容接口", L"Google AI Studio（Gemini）", L"Anthropic API（Claude）"}, static_cast<int>(s.writerFormat));
+    options(dlg, IDC_LLM, writerModels[static_cast<int>(s.writerFormat)]);
     SetDlgItemTextW(dlg, IDC_ASR, s.asr.c_str()); SetDlgItemTextW(dlg, IDC_LLM, s.llm.c_str());
     SetDlgItemTextW(dlg, IDC_EFFORT, s.effort.c_str());
     SendDlgItemMessageW(dlg, IDC_EFFORT, EM_SETCUEBANNER, FALSE, (LPARAM)L"留空用模型默认，如 low、none");
@@ -135,6 +159,7 @@ static void commit(HWND dlg, DialogData& data) {
         s.speechProvider = selected(IDC_ASR_PROVIDER) == 1 ? SpeechProvider::azureSpeech : SpeechProvider::openAiCompatible;
         s.azureSpeech = {get(IDC_AZURE_BASE), get(IDC_AZURE_KEY)}; s.azureLocale = get(IDC_AZURE_LOCALE);
         s.azureModel = selected(IDC_AZURE_MODEL) == 1 ? L"" : azureMaiModel;
+        s.writerFormat = static_cast<WriterFormat>(std::clamp(selected(IDC_WRITE_FORMAT), 0, 2));
         s.speech = {get(IDC_BASE), get(IDC_KEY)}; s.writing = {get(IDC_WRITE_BASE), get(IDC_WRITE_KEY)};
         s.asr = get(IDC_ASR); s.llm = get(IDC_LLM); s.effort = get(IDC_EFFORT);
         s.live = IsDlgButtonChecked(dlg, IDC_LIVE_ENABLE) == BST_CHECKED;
@@ -211,6 +236,9 @@ static INT_PTR CALLBACK dialogProc(HWND dlg, UINT msg, WPARAM w, LPARAM l) {
     }
     if (msg == WM_COMMAND && LOWORD(w) == IDC_ASR_PROVIDER && HIWORD(w) == CBN_SELCHANGE) {
         showPage(dlg, IDC_TAB_SPEECH); return TRUE;
+    }
+    if (msg == WM_COMMAND && LOWORD(w) == IDC_WRITE_FORMAT && HIWORD(w) == CBN_SELCHANGE) {
+        switchWriterFormat(dlg); return TRUE;
     }
     if (msg == WM_COMMAND && LOWORD(w) == IDOK) {
         try { commit(dlg, *reinterpret_cast<DialogData*>(GetWindowLongPtrW(dlg, DWLP_USER))); EndDialog(dlg, IDOK); }

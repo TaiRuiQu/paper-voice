@@ -15,11 +15,12 @@ GitHub Actions（`.github/workflows/release.yml`）：每次推送 `main` 或手
 - 左 Shift + 快捷键跳过重写：`RightChord::plain` / ui.cpp `ShiftedHotkey` → main.cpp `WM_HOTKEY` 设 `plain`，`finish()` 跳过 `rewrite`；听写中 ESC 由临时热键 `EscapeHotkey` 吞掉（`start` 注册、`idle` 注销）
 - 录音（5 分钟上限、16k 单声道 WAV、波形电平）：audio.cpp `Recorder`；录音时其它播放设备降到 1/4：playback.cpp `PlaybackVolume`
 - HTTP 转录（multipart、prompt/keyterms 词典偏置）：service.cpp `transcribe`/`post`；OpenAI 兼容路径为 `/audio/transcriptions` 和 `/chat/completions`；Azure Speech 直连使用 Fast Transcription REST API
+- 重写接口格式（`Settings.writerFormat`：OpenAI 兼容 `/chat/completions`、Google AI Studio `/models/{model}:generateContent`、Anthropic `/messages`，系统提示词带 `cache_control` 手动缓存）：service.cpp `chat/chatGemini/chatAnthropic`；格式切换时默认地址与模型在 ui.cpp `writerBases/writerModels`
 - 重写校对规则（口语保留/改口/数字/标点/场景判断，第 0 节「以键盘打字为准」总原则）与上下文注入：service.cpp `rewriteRules[]`（中文 raw string）+ `rewrite()`
 - 个人词典学习（写入后复读输入框提取专名）：service.cpp `learn()` + core.cpp `insertedSpan/correctedSpan/plausibleTerm` + main.cpp `watchEdits`
 - 实时转写（ElevenLabs WebSocket、断线回退整段录音）：live.cpp `LiveTranscription`；回退在 main.cpp `finish()`
 - 写入光标/选区（原生 Edit 直写，否则剪贴板 Ctrl+V 并备份/恢复）：main.cpp `replaceNative/insert` + ui.cpp `ClipboardBackup`
-- 目标控件/正文/标题/密码框采集（UIA + 原生 Edit）：desktop.cpp `capture/readAccessible/readNativeEdit`
+- 目标控件/正文/标题/密码框采集（UIA + 原生 Edit）：desktop.cpp `capture/readAccessible/readNativeEdit`；可见窗口标题列表跳过被 DWM 隐藏的窗口与 `%SystemRoot%` 下的系统程序（`collectTitle/systemProcess`）
 - 设置/词典持久化：core.h `Settings`（`history` 默认关）；core.cpp `load/save/validate`（新增字段这几处都要改）+ `protect/unprotect`；路径 paths.cpp `configPath()` → `%LOCALAPPDATA%\PaperVoice\settings.json`
 - 设置/词典对话框：ui.cpp `setup/commit/showPage/dialogProc`；控件布局 app.rc，控件 ID 在 resource.h
 - 浮条 HUD（×/✓、波形、旋转、主题、固定 140×35）：overlay.cpp `Overlay` + appearance.cpp `renderHud/palette` + appearance.h 常量；实时字幕 overlay.cpp `preview`

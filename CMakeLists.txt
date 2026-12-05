@@ -10,7 +10,7 @@ add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WIN
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8>" "$<$<COMPILE_LANGUAGE:CXX>:/W4>" "$<$<COMPILE_LANGUAGE:CXX>:/permissive->" "$<$<COMPILE_LANGUAGE:CXX>:/MP>")
 add_library(voice_core STATIC src/core.cpp src/service.cpp src/live.cpp src/desktop.cpp src/audio.cpp src/playback.cpp src/history.cpp)
 target_include_directories(voice_core PUBLIC src)
-target_link_libraries(voice_core PUBLIC windowsapp winhttp winmm ole32 oleaut32 uiautomationcore crypt32 shell32 advapi32 user32 uuid)
+target_link_libraries(voice_core PUBLIC windowsapp winhttp winmm ole32 oleaut32 uiautomationcore crypt32 shell32 advapi32 user32 uuid dwmapi)
 set(desktop_sources src/main.cpp src/ui.cpp src/overlay.cpp src/appearance.cpp src/app.rc src/hud_text.rc)
 set(desktop_libs voice_core comctl32 comdlg32 gdi32 gdiplus shcore shlwapi dwmapi uxtheme)
 add_executable(PaperVoice WIN32 ${desktop_sources} src/paths.cpp)

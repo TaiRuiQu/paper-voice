@@ -29,11 +29,14 @@ struct Endpoint {
     Text key;
 };
 enum class SpeechProvider { openAiCompatible, azureSpeech };
+// Wire format of the rewrite service: OpenAI chat completions, Google AI Studio generateContent, or Anthropic Messages.
+enum class WriterFormat { openAiCompatible, gemini, anthropic };
 inline constexpr wchar_t azureMaiModel[] = L"MAI-Transcribe-2.5";
 inline constexpr wchar_t scribeModel[] = L"scribe_v3_live";
 struct Settings {
     Endpoint speech, writing;
     SpeechProvider speechProvider = SpeechProvider::openAiCompatible;
+    WriterFormat writerFormat = WriterFormat::openAiCompatible;
     Endpoint azureSpeech{L"", L""};
     Text azureLocale;
     Text azureModel = azureMaiModel;
@@ -42,7 +45,7 @@ struct Settings {
     Text liveModel() const { return scribeModel; }
     bool live = false;
     Text asr = L"openai/gpt-4o-transcribe";
-    Text llm = L"openai/gpt-5.4-mini";
+    Text llm = L"openai/gpt-6-luna";
     Text effort;  // reasoning_effort sent to the writer; empty leaves the model default
     int hotkey = 0, delay = 5, bias = 0;
     bool context = true, windows = true, history = false;

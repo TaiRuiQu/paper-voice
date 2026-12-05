@@ -53,11 +53,11 @@ OpenAI 兼容服务地址需要包含版本前缀，例如 `https://openrouter.a
 
 | 使用场景 | 转录模型 | 重写模型 |
 | --- | --- | --- |
-| 日常中文夹英文、产品名和技术名词 | `openai/gpt-4o-transcribe` | `openai/gpt-5.4-mini` |
+| 日常中文夹英文、产品名和技术名词 | `openai/gpt-4o-transcribe` | `openai/gpt-6-luna` |
 | 高频短句，优先缩短等待 | `openai/whisper-large-v3-turbo` | `openai/gpt-4.1-mini` |
 | 较长口述、反复修正、结构复杂 | `openai/gpt-4o-transcribe` | `openai/gpt-5.5` |
 
-第一组是默认值。第二组适合拿自己的短句对比响应速度。遇到专业名词被听错时，优先检查转录模型和个人词典。实际延迟与中文准确率受录音和供应商影响。[GPT-4o Transcribe](https://openrouter.ai/openai/gpt-4o-transcribe) · [Whisper Large V3 Turbo](https://openrouter.ai/openai/whisper-large-v3-turbo) · [GPT-5.4 Mini](https://openrouter.ai/openai/gpt-5.4-mini) · [GPT-4.1 Mini](https://openrouter.ai/openai/gpt-4.1-mini) · [GPT-5.5](https://openrouter.ai/openai/gpt-5.5)
+第一组是默认值。第二组适合拿自己的短句对比响应速度。遇到专业名词被听错时，优先检查转录模型和个人词典。实际延迟与中文准确率受录音和供应商影响。[GPT-4o Transcribe](https://openrouter.ai/openai/gpt-4o-transcribe) · [Whisper Large V3 Turbo](https://openrouter.ai/openai/whisper-large-v3-turbo) · [GPT-6 Luna](https://openrouter.ai/openai/gpt-6-luna) · [GPT-5.4 Mini](https://openrouter.ai/openai/gpt-5.4-mini) · [GPT-4.1 Mini](https://openrouter.ai/openai/gpt-4.1-mini) · [GPT-5.5](https://openrouter.ai/openai/gpt-5.5)
 
 ## 数据存放
 

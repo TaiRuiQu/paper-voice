@@ -1,4 +1,5 @@
 #include "core.h"
+#include <dwmapi.h>
 #include <ole2.h>
 #include <uiautomation.h>
 #include <wrl/client.h>
@@ -11,10 +12,27 @@ static Text title(HWND hwnd) {
     GetWindowTextW(hwnd, text, ARRAYSIZE(text));
     return text;
 }
+// System software: anything whose executable lives under %SystemRoot% (Explorer/Program Manager,
+// Settings, input host, ApplicationFrameHost, console hosts …). Unknown processes count as system.
+static bool systemProcess(DWORD pid) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return true;
+    wchar_t path[1024]{}, root[MAX_PATH]{};
+    DWORD count = ARRAYSIZE(path);
+    bool named = QueryFullProcessImageNameW(process, 0, path, &count) != FALSE;
+    CloseHandle(process);
+    UINT length = GetWindowsDirectoryW(root, ARRAYSIZE(root));
+    if (!named || !length || length >= ARRAYSIZE(root)) return true;
+    Text folder = Text(root) + (root[length - 1] == L'\\' ? L"" : L"\\");
+    return count >= folder.size() && CompareStringOrdinal(path, static_cast<int>(folder.size()), folder.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
 static BOOL CALLBACK collectTitle(HWND hwnd, LPARAM data) {
     if (!IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) return TRUE;
+    // Suspended UWP and virtual-desktop windows report visible but are cloaked by DWM.
+    DWORD cloaked{};
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return TRUE;
     DWORD pid{}; GetWindowThreadProcessId(hwnd, &pid);
-    if (pid == GetCurrentProcessId()) return TRUE;
+    if (pid == GetCurrentProcessId() || systemProcess(pid)) return TRUE;
     auto& words = *reinterpret_cast<Words*>(data);
     auto text = title(hwnd);
     if (!text.empty()) words.push_back(text);

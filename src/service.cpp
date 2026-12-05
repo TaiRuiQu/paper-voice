@@ -13,7 +13,9 @@ static void networkFailure() {
     if (code == ERROR_WINHTTP_TIMEOUT) throw Error(L"请求超时，请检查网络或更换模型。");
     throw Error(L"无法连接模型服务，Windows 错误 " + std::to_wstring(code) + L"。请检查服务地址与代理。");
 }
-static JsonObject post(const Endpoint& config, const Text& endpoint, const Text& type, std::string& body, bool azureSpeech = false) {
+enum class Api { openAi, azureSpeech, gemini, anthropic };
+static JsonObject post(const Endpoint& config, const Text& endpoint, const Text& type, std::string& body, Api api = Api::openAi) {
+    const bool azureSpeech = api == Api::azureSpeech;
     Text url = config.base;
     while (url.ends_with(L"/")) url.pop_back();
     url += endpoint;
@@ -34,9 +36,11 @@ static JsonObject post(const Endpoint& config, const Text& endpoint, const Text&
     if (!WinHttpSetOption(request.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect))) networkFailure();
     Text headers = L"Content-Type: " + type + L"\r\n";
     if (!config.key.empty()) {
-        headers += azureSpeech ? L"Ocp-Apim-Subscription-Key: " : L"Authorization: Bearer ";
+        headers += azureSpeech ? L"Ocp-Apim-Subscription-Key: " : api == Api::gemini ? L"x-goog-api-key: " :
+            api == Api::anthropic ? L"x-api-key: " : L"Authorization: Bearer ";
         headers += config.key + L"\r\n";
     }
+    if (api == Api::anthropic) headers += L"anthropic-version: 2023-06-01\r\n";
     DWORD length = static_cast<DWORD>(body.size());
     if (!WinHttpSendRequest(request.get(), headers.c_str(), DWORD(-1), body.data(), length, length, 0) ||
         !WinHttpReceiveResponse(request.get(), nullptr)) networkFailure();
@@ -130,7 +134,7 @@ Text transcribeAzureSpeech(const Endpoint& endpoint, const Text& locale, const T
     body += wav(samples);
     body += "\r\n--" + boundary + "--\r\n";
     auto response = post(endpoint, L"/speechtotext/transcriptions:transcribe?api-version=2025-10-15",
-        L"multipart/form-data; boundary=" + wide(boundary), body, true);
+        L"multipart/form-data; boundary=" + wide(boundary), body, Api::azureSpeech);
     auto combined = response.GetNamedArray(L"combinedPhrases", JsonArray{});
     Words transcripts;
     for (const auto& part : combined) {
@@ -144,7 +148,71 @@ Text transcribeAzureSpeech(const Endpoint& endpoint, const Text& locale, const T
 static void put(JsonObject& o, const wchar_t* key, const Text& s) {
     o.Insert(key, JsonValue::CreateStringValue(s));
 }
+static JsonObject textPart(const Text& value) {
+    JsonObject part;
+    put(part, L"text", value);
+    return part;
+}
+static Text chatGemini(const Settings& config, const Text& system, const Text& user) {
+    JsonObject request, instruction, message;
+    JsonArray systemParts, userParts, contents;
+    systemParts.Append(textPart(system)); instruction.Insert(L"parts", systemParts);
+    request.Insert(L"systemInstruction", instruction);
+    userParts.Append(textPart(user));
+    put(message, L"role", L"user"); message.Insert(L"parts", userParts); contents.Append(message);
+    request.Insert(L"contents", contents);
+    if (!config.effort.empty()) {
+        JsonObject generation, thinking;
+        put(thinking, L"thinkingLevel", config.effort);
+        generation.Insert(L"thinkingConfig", thinking); request.Insert(L"generationConfig", generation);
+    }
+    auto body = utf8(Text(request.Stringify()));
+    // Google AI Studio caches repeated prefixes implicitly; nothing to mark here.
+    auto obj = post(config.writer(), L"/models/" + config.llm + L":generateContent", L"application/json; charset=utf-8", body, Api::gemini);
+    auto candidates = obj.GetNamedArray(L"candidates", JsonArray{});
+    if (!candidates.Size()) throw Error(L"重写模型未返回候选结果。");
+    auto candidate = candidates.GetObjectAt(0);
+    if (candidate.GetNamedString(L"finishReason", L"") == L"MAX_TOKENS") throw Error(L"模型输出被截断。");
+    Text value;
+    for (const auto& part : candidate.GetNamedObject(L"content", JsonObject{}).GetNamedArray(L"parts", JsonArray{})) {
+        if (part.ValueType() != JsonValueType::Object) continue;
+        auto item = part.GetObject();
+        if (!item.GetNamedBoolean(L"thought", false)) value += item.GetNamedString(L"text", L"");
+    }
+    return trim(value);
+}
+static Text chatAnthropic(const Settings& config, const Text& system, const Text& user) {
+    JsonObject request, block, cache, message;
+    put(request, L"model", config.llm);
+    request.Insert(L"max_tokens", JsonValue::CreateNumberValue(16000));
+    // Anthropic only caches marked prefixes: the fixed system prompt carries the breakpoint and the
+    // per-dictation JSON follows it. Prompts under the model's minimum length are silently not cached.
+    put(block, L"type", L"text"); put(block, L"text", system);
+    put(cache, L"type", L"ephemeral"); block.Insert(L"cache_control", cache);
+    JsonArray systemBlocks, messages;
+    systemBlocks.Append(block); request.Insert(L"system", systemBlocks);
+    put(message, L"role", L"user"); put(message, L"content", user);
+    messages.Append(message); request.Insert(L"messages", messages);
+    if (!config.effort.empty()) {
+        JsonObject output;
+        put(output, L"effort", config.effort); request.Insert(L"output_config", output);
+    }
+    auto body = utf8(Text(request.Stringify()));
+    auto obj = post(config.writer(), L"/messages", L"application/json; charset=utf-8", body, Api::anthropic);
+    auto stop = obj.GetNamedString(L"stop_reason", L"");
+    if (stop == L"max_tokens") throw Error(L"模型输出被截断。");
+    if (stop == L"refusal") throw Error(L"重写模型拒绝了这次请求。");
+    Text value;
+    for (const auto& item : obj.GetNamedArray(L"content", JsonArray{})) {
+        if (item.ValueType() != JsonValueType::Object) continue;
+        auto content = item.GetObject();
+        if (content.GetNamedString(L"type", L"") == L"text") value += content.GetNamedString(L"text", L"");
+    }
+    return trim(value);
+}
 static Text chat(const Settings& config, const Text& system, const JsonObject& data) {
+    if (config.writerFormat == WriterFormat::gemini) return chatGemini(config, system, Text(data.Stringify()));
+    if (config.writerFormat == WriterFormat::anthropic) return chatAnthropic(config, system, Text(data.Stringify()));
     JsonObject request;
     put(request, L"model", config.llm);
     if (!config.effort.empty()) put(request, L"reasoning_effort", config.effort);

@@ -75,10 +75,32 @@ class Fixture(BaseHTTPRequestHandler):
                 assert form[field] == b"OpenRouter"
             self.stages.append("audio:" + field)
             return 200, {"text": "周三，不对，周四开会。"}
+        if self.path == "/v1/models/gemini-test:generateContent":
+            assert self.headers["x-goog-api-key"] == "llm-test-token" and "Authorization" not in self.headers
+            request = json.loads(body)
+            assert "以键盘打字为准" in request["systemInstruction"]["parts"][0]["text"]
+            assert request["generationConfig"] == {"thinkingConfig": {"thinkingLevel": "low"}}
+            assert json.loads(request["contents"][0]["parts"][0]["text"])["dictation"] == "周三，不对，周四开会。"
+            self.stages.append("gemini")
+            return 200, {"candidates": [{"content": {"parts": [{"text": "思考", "thought": True}, {"text": "周四开会。"}]},
+                                         "finishReason": "STOP"}]}
+        if self.path == "/v1/messages":
+            assert self.headers["x-api-key"] == "llm-test-token" and "Authorization" not in self.headers
+            assert self.headers["anthropic-version"] == "2023-06-01"
+            request = json.loads(body)
+            assert request["model"] == "claude-test" and request["max_tokens"] > 0
+            assert request["output_config"] == {"effort": "low"}
+            (system,) = request["system"]
+            assert system["cache_control"] == {"type": "ephemeral"} and "以键盘打字为准" in system["text"]
+            (message,) = request["messages"]
+            assert message["role"] == "user" and json.loads(message["content"])["dictation"] == "周三，不对，周四开会。"
+            self.stages.append("anthropic")
+            return 200, {"content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": "周四开会。"}],
+                         "stop_reason": "end_turn"}
         assert self.path == "/v1/chat/completions"
         assert self.headers["Authorization"] == "Bearer llm-test-token"
         request = json.loads(body)
-        assert request["model"] == "openai/gpt-5.4-mini"
+        assert request["model"] == "openai/gpt-6-luna"
         system, message = request["messages"]
         assert system["role"] == "system" and message["role"] == "user"
         data = json.loads(message["content"])
@@ -140,4 +162,4 @@ if __name__ == "__main__":
             asr.shutdown()
             llm.shutdown()
     assert not Fixture.failures, Fixture.failures
-    assert Fixture.stages == ["audio:prompt", "rewrite", "learn", "no_context", "empty", "audio:keyterms[]", "audio:", "error", "azure-mai", "azure-standard", "azure-error"], Fixture.stages
+    assert Fixture.stages == ["audio:prompt", "rewrite", "learn", "no_context", "empty", "audio:keyterms[]", "audio:", "error", "azure-mai", "azure-standard", "azure-error", "gemini", "anthropic"], Fixture.stages
