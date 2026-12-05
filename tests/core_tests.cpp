@@ -55,7 +55,7 @@ static void coreTests() {
     s.writing.base = L"https://example.com/v1";
     expect(s.writer().key.empty(), "different endpoint never inherits the ASR key");
     s.writing.key = L"writer-fixture-only";
-    s.effort = L"low"; s.writerFormat = WriterFormat::anthropic;
+    s.fastRewrite = true; s.effort = L"low"; s.writerFormat = WriterFormat::anthropic;
     s.live = true;
     s.speechProvider = SpeechProvider::azureSpeech;
     s.azureSpeech = {L"https://example.cognitiveservices.azure.com", L"azure-fixture-only"};
@@ -67,7 +67,7 @@ static void coreTests() {
         restored.words == words && !restored.context && restored.delay == 3 && restored.effort == L"low" &&
         restored.live && restored.speechProvider == SpeechProvider::azureSpeech && restored.azureSpeech.base == s.azureSpeech.base &&
         restored.azureSpeech.key == s.azureSpeech.key && restored.azureLocale == L"zh" && restored.speechName() == azureMaiModel &&
-        restored.writerFormat == WriterFormat::anthropic,
+        restored.fastRewrite && restored.writerFormat == WriterFormat::anthropic,
         "settings roundtrip");
     std::ifstream source(path); std::string raw{std::istreambuf_iterator<char>(source), {}};
     expect(restored.liveModel() == L"scribe_v3_live" &&
@@ -77,7 +77,7 @@ static void coreTests() {
     expect(raw.find("fixture-only") == std::string::npos, "credentials encrypted");
     std::ofstream(path) << R"({"base":"https://example.com/legacy","hotkey":0})";
     auto legacy = load(path);
-    expect(!legacy.live && legacy.effort.empty() && legacy.speechProvider == SpeechProvider::openAiCompatible, "existing profile defaults");
+    expect(!legacy.fastRewrite && !legacy.live && legacy.effort.empty() && legacy.speechProvider == SpeechProvider::openAiCompatible, "existing profile defaults");
     expect(legacy.speech.base == L"https://example.com/legacy" && legacy.speech.base == legacy.writing.base && legacy.hotkey == 0, "migration");
     std::ofstream(path) << R"({"live":true,"liveProvider":"microsoft","liveCredential":"discarded-invalid-data"})";
     expect(!load(path).live, "former MAI profiles stop realtime without decrypting obsolete key");
@@ -134,6 +134,7 @@ static void apiTests(const Text& asr, const Text& llm) {
     expect(raw == L"周三，不对，周四开会。", "transcript");
     auto c = Context{}; c.app = L"editor.exe"; c.title = L"编辑器"; c.field = L"周报"; c.readable = true; c.windows = {L"日历"};
     expect(rewrite(s,raw,c) == L"周四开会。", "apply explicit spoken correction");
+    s.fastRewrite = true;
     auto words = learn(s, L"欧朋路由", L"OpenRouter");
     expect(words.size() == 1 && words[0] == L"OpenRouter", "learning response filter");
     s.windows = s.context = false; s.effort = L"low";

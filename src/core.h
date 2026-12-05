@@ -46,6 +46,7 @@ struct Settings {
     bool live = false;
     Text asr = L"openai/gpt-4o-transcribe";
     Text llm = L"openai/gpt-6-luna";
+    bool fastRewrite = false;
     Text effort;  // reasoning_effort sent to the writer; empty leaves the model default
     int hotkey = 0, delay = 5, bias = 0;
     bool context = true, windows = true, history = false;

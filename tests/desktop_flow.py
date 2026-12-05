@@ -281,11 +281,15 @@ def run(executable, server, profile, live=None):
         effort = item(settings, 1030)  # IDC_EFFORT
         until(lambda: visible(effort))
         assert send(effort, 0x000E, 0, 0) == 0  # WM_GETTEXTLENGTH: empty means model default
+        fast = item(settings, 1056)  # IDC_FAST_REWRITE
+        assert visible(fast) and send(fast, 0x00F0, 0, 0) == 0  # BM_GETCHECK
+        send(fast, 0x00F5, 0, 0)  # BM_CLICK
         value = c.create_unicode_buffer(" low ")
         send(effort, 0x000C, 0, c.addressof(value))  # WM_SETTEXT; saving trims it
         post(settings, 0x0111, 1, 0)
         until(lambda: not u.IsWindow(settings))
         saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["fastRewrite"] is True
         assert saved["reasoningEffort"] == "low" and "rewriteStyle" not in saved
     finally:
         u.LockSetForegroundWindow(2)

@@ -79,6 +79,7 @@ class Fixture(BaseHTTPRequestHandler):
             assert self.headers["x-goog-api-key"] == "llm-test-token" and "Authorization" not in self.headers
             request = json.loads(body)
             assert "以键盘打字为准" in request["systemInstruction"]["parts"][0]["text"]
+            assert request["serviceTier"] == "priority"
             assert request["generationConfig"] == {"thinkingConfig": {"thinkingLevel": "low"}}
             assert json.loads(request["contents"][0]["parts"][0]["text"])["dictation"] == "周三，不对，周四开会。"
             self.stages.append("gemini")
@@ -89,6 +90,7 @@ class Fixture(BaseHTTPRequestHandler):
             assert self.headers["anthropic-version"] == "2023-06-01"
             request = json.loads(body)
             assert request["model"] == "claude-test" and request["max_tokens"] > 0
+            assert request["speed"] == "fast"
             assert request["output_config"] == {"effort": "low"}
             (system,) = request["system"]
             assert system["cache_control"] == {"type": "ephemeral"} and "以键盘打字为准" in system["text"]
@@ -105,6 +107,7 @@ class Fixture(BaseHTTPRequestHandler):
         assert system["role"] == "system" and message["role"] == "user"
         data = json.loads(message["content"])
         if "corrected" in data:
+            assert "service_tier" not in request
             assert data == {"original": "欧朋路由", "corrected": "OpenRouter"}
             self.stages.append("learn")
             content = '["OpenRouter","made-up"]'
@@ -140,10 +143,12 @@ class Fixture(BaseHTTPRequestHandler):
                 assert rule in system["content"], rule
             assert "线索不足" not in system["content"]
             if "app" in data:
+                assert "service_tier" not in request
                 assert "reasoning_effort" not in request
                 assert data["app"] == "editor.exe" and data["visible_window_titles"] == ["日历"] and data["nearby_text"] == "周报"
                 self.stages.append("rewrite")
             else:
+                assert request["service_tier"] == "priority"
                 assert request["reasoning_effort"] == "low"
                 assert set(data) == {"dictation", "dictionary"}
                 self.stages.append("no_context")
