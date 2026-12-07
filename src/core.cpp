@@ -135,7 +135,8 @@ void validate(const Settings& s) {
             throw Error(L"请填写 ElevenLabs API 密钥。");
     }
     if (trim(s.llm).empty()) throw Error(L"请填写重写模型 ID。");
-    if (s.hotkey < 0 || s.hotkey > 3 || (s.delay != 0 && s.delay != 3 && s.delay != 5) || s.bias < 0 || s.bias > 2)
+    if (s.hotkey < 0 || s.hotkey > 3 || (s.delay != 0 && s.delay != 3 && s.delay != 5) || s.bias < 0 || s.bias > 2 ||
+        (s.recentCount != 0 && s.recentCount != 3 && s.recentCount != 5 && s.recentCount != 10))
         throw Error(L"设置选项无效。");
 }
 Settings load(const std::filesystem::path& path) {
@@ -169,6 +170,7 @@ Settings load(const std::filesystem::path& path) {
     s.hotkey = static_cast<int>(obj.GetNamedNumber(L"hotkey", 0));
     s.delay = static_cast<int>(obj.GetNamedNumber(L"delay", 5));
     s.bias = static_cast<int>(obj.GetNamedNumber(L"bias", 0));
+    s.recentCount = static_cast<int>(obj.GetNamedNumber(L"recentDictations", 5));
     s.context = obj.GetNamedBoolean(L"context", true); s.windows = obj.GetNamedBoolean(L"windows", true);
     s.history = obj.GetNamedBoolean(L"history", false);
     if (obj.HasKey(L"words"))
@@ -191,7 +193,7 @@ void save(const Settings& s, const std::filesystem::path& path) {
     str(L"azureSpeechLocale", s.azureLocale); str(L"azureSpeechModel", s.azureModel);
     str(L"elevenLabsBase", s.elevenLabs.base); str(L"elevenLabsCredential", protect(s.elevenLabs.key));
     o.Insert(L"hotkey", JsonValue::CreateNumberValue(s.hotkey)); o.Insert(L"delay", JsonValue::CreateNumberValue(s.delay));
-    o.Insert(L"bias", JsonValue::CreateNumberValue(s.bias));
+    o.Insert(L"bias", JsonValue::CreateNumberValue(s.bias)); o.Insert(L"recentDictations", JsonValue::CreateNumberValue(s.recentCount));
     o.Insert(L"context", JsonValue::CreateBooleanValue(s.context)); o.Insert(L"windows", JsonValue::CreateBooleanValue(s.windows));
     o.Insert(L"history", JsonValue::CreateBooleanValue(s.history));
     JsonArray words;

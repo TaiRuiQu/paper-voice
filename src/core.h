@@ -48,7 +48,7 @@ struct Settings {
     Text llm = L"openai/gpt-6-luna";
     bool fastRewrite = false;
     Text effort;  // reasoning_effort sent to the writer; empty leaves the model default
-    int hotkey = 0, delay = 5, bias = 0;
+    int hotkey = 0, delay = 5, bias = 0, recentCount = 5;  // recentCount: earlier same-app dictations sent to rewrite
     bool context = true, windows = true, history = false;
     Words words;
     Endpoint writer() const;
@@ -63,7 +63,7 @@ struct Context {
     HWND window{}, focus{};
     DWORD pid{};
     Text app, title, field, selection;
-    Words windows;
+    Words windows, recent;  // recent: earlier dictations written into the same app
     std::vector<int> runtimeId;
     bool sensitive = false, readable = false, complete = false, readOnly = false;
     bool hasElement = false;

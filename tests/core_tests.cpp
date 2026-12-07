@@ -50,7 +50,7 @@ static void coreTests() {
     expect(sameTarget(c,c), "same context for dictionary learning"); auto other = c;
     other.runtimeId[2] = 4; expect(!sameTarget(c,other), "different control within same window");
     other = c; other.sensitive = true; expect(!sameTarget(c,other), "password field");
-    Settings s; s.words = words; s.speech.key = L"local-fixture-only"; s.delay = 3; s.context = false;
+    Settings s; s.words = words; s.speech.key = L"local-fixture-only"; s.delay = 3; s.recentCount = 10; s.context = false;
     expect(s.writer().key == s.speech.key, "same endpoint reuses credential");
     s.writing.base = L"https://example.com/v1";
     expect(s.writer().key.empty(), "different endpoint never inherits the ASR key");
@@ -64,7 +64,7 @@ static void coreTests() {
     auto path = std::filesystem::temp_directory_path() / (L"pv-test-" + std::to_wstring(GetCurrentProcessId())) / L"settings.json";
     save(s,path); auto restored = load(path);
     expect(restored.speech.key == s.speech.key && restored.writing.key == s.writing.key && restored.writing.base == s.writing.base &&
-        restored.words == words && !restored.context && restored.delay == 3 && restored.effort == L"low" &&
+        restored.words == words && !restored.context && restored.delay == 3 && restored.recentCount == 10 && restored.effort == L"low" &&
         restored.live && restored.speechProvider == SpeechProvider::azureSpeech && restored.azureSpeech.base == s.azureSpeech.base &&
         restored.azureSpeech.key == s.azureSpeech.key && restored.azureLocale == L"zh" && restored.speechName() == azureMaiModel &&
         restored.fastRewrite && restored.writerFormat == WriterFormat::anthropic,
@@ -132,7 +132,7 @@ static void apiTests(const Text& asr, const Text& llm) {
     std::vector<short> samples(3200, 1638);
     Text raw = transcribe(s, samples);
     expect(raw == L"周三，不对，周四开会。", "transcript");
-    auto c = Context{}; c.app = L"editor.exe"; c.title = L"编辑器"; c.field = L"周报"; c.readable = true; c.windows = {L"日历"};
+    auto c = Context{}; c.app = L"editor.exe"; c.title = L"编辑器"; c.field = L"周报"; c.readable = true; c.windows = {L"日历"}; c.recent = {L"上周的周报已发"};
     expect(rewrite(s,raw,c) == L"周四开会。", "apply explicit spoken correction");
     s.fastRewrite = true;
     auto words = learn(s, L"欧朋路由", L"OpenRouter");

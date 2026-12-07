@@ -146,6 +146,7 @@ class Fixture(BaseHTTPRequestHandler):
                 assert "service_tier" not in request
                 assert "reasoning_effort" not in request
                 assert data["app"] == "editor.exe" and data["visible_window_titles"] == ["日历"] and data["nearby_text"] == "周报"
+                assert data["recent_dictations"] == ["上周的周报已发"]
                 self.stages.append("rewrite")
             else:
                 assert request["service_tier"] == "priority"

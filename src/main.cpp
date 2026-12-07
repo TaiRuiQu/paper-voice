@@ -12,7 +12,9 @@
 #include <chrono>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -102,6 +104,8 @@ public:
     ClipboardBackup clipboard;
     std::shared_future<Context> origin;
     std::shared_ptr<LiveTranscription> live;
+    std::mutex recentGate;
+    std::map<Text, Words> recent;  // app → 本次运行中最近写入的文字，只在内存里，退出即清空
     UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
     void tray() {
@@ -219,6 +223,13 @@ public:
                 first = capture(dest, originalWindow, originalWindow && config.windows);
                 if (original.sensitive || first.sensitive) throw Error(L"密码输入框已跳过，本次听写已取消。");
                 if (!sameTarget(original, first)) first = {};
+                const size_t keep = config.recentCount;
+                bool remember = keep && config.context && !first.sensitive && !first.app.empty();
+                if (remember) {
+                    std::lock_guard lock(recentGate);
+                    const auto& list = recent[first.app];
+                    first.recent.assign(list.end() - std::min(list.size(), keep), list.end());
+                }
                 if (generation != id) return;
                 if (pcm.size() < 1600) throw Error(L"录音太短，请再说一次。");
                 recordId = timestamp() + L"-" + std::to_wstring(id);
@@ -234,6 +245,12 @@ public:
                 });
                 Text final = skipRewrite ? draft : rewrite(config, draft, first);
                 if (generation != id) return;
+                if (remember && !final.empty()) {
+                    std::lock_guard lock(recentGate);
+                    auto& list = recent[first.app];
+                    list.push_back(final);
+                    if (list.size() > keep) list.erase(list.begin(), list.end() - keep);
+                }
                 HistoryEvent event;
                 event.id = recordId; event.type = L"dictation"; event.at = timestamp();
                 event.status = final.empty() ? L"empty" : L"ok";
