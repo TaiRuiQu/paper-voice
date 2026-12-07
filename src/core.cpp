@@ -150,6 +150,7 @@ Settings load(const std::filesystem::path& path) {
     s.writing.base = obj.GetNamedString(L"rewriteBase", previousBase);
     s.asr = obj.GetNamedString(L"asr", s.asr); s.llm = obj.GetNamedString(L"llm", s.llm);
     s.fastRewrite = obj.GetNamedBoolean(L"fastRewrite", false);
+    s.explicitCache = obj.GetNamedBoolean(L"explicitCache", false);
     s.effort = obj.GetNamedString(L"reasoningEffort", L"");
     if (obj.GetNamedString(L"asrProvider", L"") == L"azureSpeech") s.speechProvider = SpeechProvider::azureSpeech;
     auto format = obj.GetNamedString(L"rewriteFormat", L"");
@@ -185,6 +186,7 @@ void save(const Settings& s, const std::filesystem::path& path) {
     str(L"asrCredential", protect(s.speech.key)); str(L"rewriteCredential", protect(s.writing.key));
     str(L"asr", s.asr); str(L"llm", s.llm); str(L"reasoningEffort", s.effort);
     o.Insert(L"fastRewrite", JsonValue::CreateBooleanValue(s.fastRewrite));
+    o.Insert(L"explicitCache", JsonValue::CreateBooleanValue(s.explicitCache));
     str(L"rewriteFormat", s.writerFormat == WriterFormat::gemini ? L"gemini" :
         s.writerFormat == WriterFormat::anthropic ? L"anthropic" : L"openAiCompatible");
     o.Insert(L"live", JsonValue::CreateBooleanValue(s.live));

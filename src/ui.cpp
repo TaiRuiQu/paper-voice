@@ -70,7 +70,7 @@ static void showPage(HWND dlg, int selected) {
         ShowWindow(GetDlgItem(dlg, id), selected == IDC_TAB_SPEECH && !azure ? SW_SHOW : SW_HIDE);
     for (int id : {IDC_AZURE_BASE_LABEL, IDC_AZURE_BASE, IDC_AZURE_KEY_LABEL, IDC_AZURE_KEY, IDC_AZURE_MODEL_LABEL, IDC_AZURE_MODEL, IDC_AZURE_LOCALE_LABEL, IDC_AZURE_LOCALE})
         ShowWindow(GetDlgItem(dlg, id), selected == IDC_TAB_SPEECH && azure ? SW_SHOW : SW_HIDE);
-    group(IDC_TAB_WRITING, {IDC_WRITE_FORMAT_LABEL, IDC_WRITE_FORMAT, IDC_W_LABEL1, IDC_WRITE_BASE, IDC_W_LABEL2, IDC_WRITE_KEY, IDC_W_LABEL3, IDC_LLM, IDC_W_EFFORT_LABEL, IDC_EFFORT, IDC_FAST_REWRITE});
+    group(IDC_TAB_WRITING, {IDC_WRITE_FORMAT_LABEL, IDC_WRITE_FORMAT, IDC_W_LABEL1, IDC_WRITE_BASE, IDC_W_LABEL2, IDC_WRITE_KEY, IDC_W_LABEL3, IDC_LLM, IDC_W_EFFORT_LABEL, IDC_EFFORT, IDC_FAST_REWRITE, IDC_EXPLICIT_CACHE});
     group(IDC_TAB_LIVE, {IDC_LIVE_ENABLE, IDC_ELEVEN_MODEL_LABEL, IDC_LIVE_BASE_LABEL, IDC_ELEVEN_BASE, IDC_LIVE_KEY_LABEL, IDC_ELEVEN_KEY});
     group(IDC_TAB_OPTIONS, {IDC_P_LABEL1, IDC_HOTKEY, IDC_P_LABEL2, IDC_DELAY, IDC_P_LABEL3, IDC_BIAS, IDC_P_LABEL4, IDC_RECENT, IDC_WINDOWS, IDC_CONTEXT, IDC_HISTORY});
     CheckRadioButton(dlg, IDC_TAB_SPEECH, IDC_TAB_LIVE, selected);
@@ -125,6 +125,7 @@ static void setup(HWND dlg, DialogData& d) {
     SetDlgItemTextW(dlg, IDC_EFFORT, s.effort.c_str());
     SendDlgItemMessageW(dlg, IDC_EFFORT, EM_SETCUEBANNER, FALSE, (LPARAM)L"留空用模型默认，如 low、none");
     CheckDlgButton(dlg, IDC_FAST_REWRITE, s.fastRewrite ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dlg, IDC_EXPLICIT_CACHE, s.explicitCache ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, IDC_LIVE_ENABLE, s.live ? BST_CHECKED : BST_UNCHECKED);
     SetDlgItemTextW(dlg, IDC_ELEVEN_BASE, s.elevenLabs.base.c_str()); SetDlgItemTextW(dlg, IDC_ELEVEN_KEY, s.elevenLabs.key.c_str());
     options(dlg, IDC_HOTKEY, {hotkeyNames[0], hotkeyNames[1], hotkeyNames[2], hotkeyNames[3]}, s.hotkey);
@@ -166,6 +167,7 @@ static void commit(HWND dlg, DialogData& data) {
         s.speech = {get(IDC_BASE), get(IDC_KEY)}; s.writing = {get(IDC_WRITE_BASE), get(IDC_WRITE_KEY)};
         s.asr = get(IDC_ASR); s.llm = get(IDC_LLM); s.effort = get(IDC_EFFORT);
         s.fastRewrite = IsDlgButtonChecked(dlg, IDC_FAST_REWRITE) == BST_CHECKED;
+        s.explicitCache = IsDlgButtonChecked(dlg, IDC_EXPLICIT_CACHE) == BST_CHECKED;
         s.live = IsDlgButtonChecked(dlg, IDC_LIVE_ENABLE) == BST_CHECKED;
         s.elevenLabs = {get(IDC_ELEVEN_BASE), get(IDC_ELEVEN_KEY)};
         s.hotkey = selected(IDC_HOTKEY); const int seconds[]{0, 3, 5}; s.delay = seconds[selected(IDC_DELAY)];

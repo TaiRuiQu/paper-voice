@@ -47,6 +47,7 @@ struct Settings {
     Text asr = L"openai/gpt-4o-transcribe";
     Text llm = L"openai/gpt-6-luna";
     bool fastRewrite = false;
+    bool explicitCache = false;  // mark the system prompt with cache_control on OpenAI-compatible writers
     Text effort;  // reasoning_effort sent to the writer; empty leaves the model default
     int hotkey = 0, delay = 5, bias = 0, recentCount = 5;  // recentCount: earlier same-app dictations sent to rewrite
     bool context = true, windows = true, history = false;

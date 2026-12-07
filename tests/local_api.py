@@ -106,6 +106,11 @@ class Fixture(BaseHTTPRequestHandler):
         system, message = request["messages"]
         assert system["role"] == "system" and message["role"] == "user"
         data = json.loads(message["content"])
+        prompt = system["content"]
+        if isinstance(prompt, list):
+            (block,) = prompt
+            assert block["type"] == "text" and block["cache_control"] == {"type": "ephemeral"}
+            prompt = block["text"]
         if "corrected" in data:
             assert "service_tier" not in request
             assert data == {"original": "欧朋路由", "corrected": "OpenRouter"}
@@ -140,17 +145,17 @@ class Fixture(BaseHTTPRequestHandler):
                          "不是穷举", "依据只能是「打字时会不会出现」", "宁可多留一个停顿词",
                          "不覆盖第 4–6 节", "也禁止把口语提升为书面语",
                          "第 0 节允许的口误删除不受此限", "第 1、2 节未列出的同类口误按第 0 节处理"):
-                assert rule in system["content"], rule
-            assert "线索不足" not in system["content"]
+                assert rule in prompt, rule
+            assert "线索不足" not in prompt
             if "app" in data:
                 assert "service_tier" not in request
-                assert "reasoning_effort" not in request
+                assert "reasoning_effort" not in request and isinstance(system["content"], str)
                 assert data["app"] == "editor.exe" and data["visible_window_titles"] == ["日历"] and data["nearby_text"] == "周报"
                 assert data["recent_dictations"] == ["上周的周报已发"]
                 self.stages.append("rewrite")
             else:
                 assert request["service_tier"] == "priority"
-                assert request["reasoning_effort"] == "low"
+                assert request["reasoning_effort"] == "low" and isinstance(system["content"], list)
                 assert set(data) == {"dictation", "dictionary"}
                 self.stages.append("no_context")
             content = "周四开会。"

@@ -226,7 +226,16 @@ static Text chat(const Settings& config, const Text& system, const JsonObject& d
         JsonObject message;
         put(message, L"role", role); put(message, L"content", content); messages.Append(message);
     };
-    add(L"system", system); add(L"user", Text(data.Stringify()));
+    if (config.explicitCache) {
+        // Some providers only cache prefixes marked Anthropic-style, so the fixed system prompt carries the breakpoint.
+        JsonObject message, block, cache;
+        JsonArray blocks;
+        put(block, L"type", L"text"); put(block, L"text", system);
+        put(cache, L"type", L"ephemeral"); block.Insert(L"cache_control", cache);
+        blocks.Append(block);
+        put(message, L"role", L"system"); message.Insert(L"content", blocks); messages.Append(message);
+    } else add(L"system", system);
+    add(L"user", Text(data.Stringify()));
     request.Insert(L"messages", messages);
     auto body = utf8(Text(request.Stringify()));
     auto obj = post(config.writer(), L"/chat/completions", L"application/json; charset=utf-8", body);
