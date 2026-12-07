@@ -214,9 +214,11 @@ static Text chatAnthropic(const Settings& config, const Text& system, const Text
     }
     return trim(value);
 }
-static Text chat(const Settings& config, const Text& system, const JsonObject& data, bool fast) {
-    if (config.writerFormat == WriterFormat::gemini) return chatGemini(config, system, Text(data.Stringify()), fast);
-    if (config.writerFormat == WriterFormat::anthropic) return chatAnthropic(config, system, Text(data.Stringify()), fast);
+static Text stringAt(const JsonObject& o, const wchar_t* key) {
+    auto value = o.TryLookup(key);
+    return value && value.ValueType() == JsonValueType::String ? Text(value.GetString()) : Text();
+}
+static Text chatOpenAi(const Settings& config, const Text& system, const JsonObject& data, bool fast) {
     JsonObject request;
     put(request, L"model", config.llm);
     if (fast) put(request, L"service_tier", L"priority");
@@ -239,12 +241,28 @@ static Text chat(const Settings& config, const Text& system, const JsonObject& d
     request.Insert(L"messages", messages);
     auto body = utf8(Text(request.Stringify()));
     auto obj = post(config.writer(), L"/chat/completions", L"application/json; charset=utf-8", body);
-    auto choices = obj.GetNamedArray(L"choices");
-    if (!choices.Size()) throw Error(L"重写模型未返回候选结果。");
+    auto choices = obj.GetNamedArray(L"choices", JsonArray{});
+    if (!choices.Size()) {
+        // Gateways such as OpenRouter may answer 2xx with only an error object.
+        auto error = stringAt(obj.GetNamedObject(L"error", JsonObject{}), L"message");
+        throw Error(error.empty() ? L"重写模型未返回候选结果。" : L"重写服务返回错误：" + error);
+    }
     auto choice = choices.GetObjectAt(0);
-    if (choice.GetNamedString(L"finish_reason", L"") == L"length") throw Error(L"模型输出被截断。");
-    auto value = trim(Text(choice.GetNamedObject(L"message").GetNamedString(L"content", L"")));
-    return value;
+    if (stringAt(choice, L"finish_reason") == L"length") throw Error(L"模型输出被截断。");
+    auto message = choice.GetNamedObject(L"message", JsonObject{});
+    auto content = message.TryLookup(L"content");
+    if (!content || content.ValueType() != JsonValueType::String) throw Error(L"重写模型未返回文字。");
+    return trim(Text(content.GetString()));
+}
+static Text chat(const Settings& config, const Text& system, const JsonObject& data, bool fast) {
+    try {
+        if (config.writerFormat == WriterFormat::gemini) return chatGemini(config, system, Text(data.Stringify()), fast);
+        if (config.writerFormat == WriterFormat::anthropic) return chatAnthropic(config, system, Text(data.Stringify()), fast);
+        return chatOpenAi(config, system, data, fast);
+    } catch (const winrt::hresult_error&) {
+        // A JSON body of unexpected shape must fail like any other service error, not escape the worker thread.
+        throw Error(L"重写服务返回了无法识别的响应。");
+    }
 }
 // 分节组织，便于模型逐条遵循；口语/专业场景由模型按上下文自行判断。
 static const wchar_t rewriteRules[] = LR"(你是听写校对器。把 dictation 校对成可直接插入光标处的正文：即说话人若改用键盘，把同一段话打出来会得到的文字；只输出正文。

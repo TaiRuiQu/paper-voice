@@ -140,6 +140,12 @@ static void apiTests(const Text& asr, const Text& llm) {
     s.windows = s.context = false; s.effort = L"low"; s.explicitCache = true;
     expect(rewrite(s,raw,c) == L"周四开会。", "apply explicit correction without context");
     expect(rewrite(s,L"呃，嗯",c).empty(), "filler-only dictation rewrites to nothing");
+    auto rewriteError = [&](const Text& said) -> std::string {  // only Error may escape; a WinRT error would crash the app
+        try { rewrite(s, said, c); } catch (const Error& e) { return e.what(); }
+        return {};
+    };
+    expect(rewriteError(L"上游出错").find("fixture upstream error") != std::string::npos, "2xx error body surfaces as Error");
+    expect(!rewriteError(L"没有文字").empty(), "null content surfaces as Error");
     s.bias = 1; transcribe(s, samples);
     s.bias = 2; transcribe(s, samples);
     auto expect401 = [&] {

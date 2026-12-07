@@ -117,6 +117,12 @@ class Fixture(BaseHTTPRequestHandler):
             self.stages.append("learn")
             content = '["OpenRouter","made-up"]'
         else:
+            if data["dictation"] == "上游出错":
+                self.stages.append("provider_error")
+                return 200, {"error": {"message": "fixture upstream error", "code": 502}}
+            if data["dictation"] == "没有文字":
+                self.stages.append("null_content")
+                return 200, {"choices": [{"message": {"content": None}, "finish_reason": None}]}
             if data["dictation"] == "呃，嗯":
                 self.stages.append("empty")
                 return 200, {"choices": [{"message": {"content": ""}, "finish_reason": "stop"}]}
@@ -173,4 +179,4 @@ if __name__ == "__main__":
             asr.shutdown()
             llm.shutdown()
     assert not Fixture.failures, Fixture.failures
-    assert Fixture.stages == ["audio:prompt", "rewrite", "learn", "no_context", "empty", "audio:keyterms[]", "audio:", "error", "azure-mai", "azure-standard", "azure-error", "gemini", "anthropic"], Fixture.stages
+    assert Fixture.stages == ["audio:prompt", "rewrite", "learn", "no_context", "empty", "provider_error", "null_content", "audio:keyterms[]", "audio:", "error", "azure-mai", "azure-standard", "azure-error", "gemini", "anthropic"], Fixture.stages
