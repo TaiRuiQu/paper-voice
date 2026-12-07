@@ -4,9 +4,12 @@ Windows 10/11 x64 原生托盘听写：C++20/MSVC/Win32，静态运行库、单�
 
 ## 构建 / 测试
 `cmake -S . -B build -A x64` → `cmake --build build --config Release --parallel` → `ctest --test-dir build -C Release --output-on-failure`（单个用例加 `-R core|hud_render|clipboard_restore|local_api`）。
+测试分两级：
+- **默认（每次改动都跑）**：上面的 `ctest`，即 core、hud_render、clipboard_restore、local_api 四项单元/集成测试，不碰前台窗口。
+- **桌面测试（仅在用户明确要求时才跑）**：desktop_flow、live_flow，见下一行；用户没开口就不要跑，也不要主动提议每次都跑。
 产物 `build/Release/PaperVoice.exe`；`/build*/`、`/dist/` 被 .gitignore 忽略，勿提交构建产物。
 `voice_core` 静态库含 core/service/live/desktop/audio/playback/history；main/ui/overlay/appearance/paths 仅进可执行文件（测试要用这些需自行加进 test 目标）。
-桌面/实时集成测试需 `-DPAPERVOICE_DESKTOP_TEST=ON` + Python3 + `websockets`，会短暂抢占前台窗口；`live_flow` 退出码 77 = 跳过。CI 默认不启用这组测试。
+桌面测试（desktop_flow、live_flow）会注入真实按键并抢占前台窗口，不要在本机桌面直接跑：用 `pwsh tools/sandbox_tests.ps1` 在 Windows Sandbox 里跑（需启用 Sandbox 功能 + 主机 Python3 带 `websockets`；它自建 `build-desktop/` 并打开 `-DPAPERVOICE_DESKTOP_TEST=ON`，结果在 `build-desktop/sandbox-out/`；同时只能开一个 Sandbox）。`live_flow` 退出码 77 = 跳过；Sandbox 须开网络，否则 WinRT WebSocket 连不上本机 fixture。`build/` 保持该选项 OFF。CI 默认不启用这组测试。
 GitHub Actions（`.github/workflows/release.yml`）：每次推送 `main` 或手动触发时配置、编译、跑 CTest，通过后把 `PaperVoice.exe` 发布为一个新的 Release（tag `v0.0.<运行号>-<短 SHA>`）。
 
 ## 需求 → 核心逻辑（均在 src/）
